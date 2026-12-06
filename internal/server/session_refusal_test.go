@@ -60,6 +60,12 @@ func TestIdleReleaseReArmsAfterRefusal(t *testing.T) {
 		Argv: []string{"sleep", "60"},
 	})
 	waitFor(t, "A grant", func() bool { return strings.Contains(outA.String(), "granted comfyui") })
+	// Wait for the session's baseline before the job lands: a history read
+	// that starts after job1 exists would treat it as pre-existing work and
+	// the detector would never fire.
+	waitFor(t, "A baseline", func() bool {
+		return strings.Contains(outA.String(), "waiting for the first ComfyUI job of this session")
+	})
 
 	// The session's first completed job: the boundary fires while the slot
 	// boundary is sick, so the drain refuses and A keeps its lease.

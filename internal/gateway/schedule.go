@@ -13,7 +13,6 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"time"
@@ -155,8 +154,11 @@ func (g *Gateway) scheduleAsk(w http.ResponseWriter, msg proto.Msg, ok int) {
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || json.Unmarshal(body, v) != nil {
+	body, ok := readLimitedBody(w, r, 1<<16)
+	if !ok {
+		return false
+	}
+	if json.Unmarshal(body, v) != nil {
 		apiError(w, http.StatusBadRequest, "the body must be JSON")
 		return false
 	}

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -29,8 +28,11 @@ func (g *Gateway) apiLoad(w http.ResponseWriter, r *http.Request) {
 		Engine string `json:"engine"`
 		Model  string `json:"model"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.Engine == "" || req.Model == "" {
+	body, ok := readLimitedBody(w, r, 1<<16)
+	if !ok {
+		return
+	}
+	if json.Unmarshal(body, &req) != nil || req.Engine == "" || req.Model == "" {
 		apiError(w, http.StatusBadRequest, `the body must be JSON like {"engine":"NAME","model":"MODEL"}`)
 		return
 	}

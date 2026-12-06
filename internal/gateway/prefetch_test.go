@@ -62,7 +62,9 @@ func fakeGateway(t *testing.T, ask func(string) error) (*Gateway, *fakeAsk, *byt
 	buf := &bytes.Buffer{}
 	f := &fakeAsk{err: ask}
 	g := &Gateway{Log: slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Prefetch: f.Prefetch}
+		Prefetch:     f.Prefetch,
+		MemAvailable: func() (uint64, bool) { return 64 << 30, true },
+		MemPressure:  func() (float64, bool) { return 0, false }}
 	return g, f, buf
 }
 
@@ -169,6 +171,74 @@ func TestPrefetchNamesEachFailure(t *testing.T) {
 func logged(journal, key, value string) bool {
 	return strings.Contains(journal, key+"="+value) ||
 		strings.Contains(journal, key+`="`+value+`"`)
+}
+
+// A prefetch that would leave less than the machine's RAM floor does not
+// start: the reads wait for a start the machine can afford.
+func TestPrefetchSkipsOnLowRAM(t *testing.T) {
+	dir, _, _ := modelTree(t)
+	g, ask, logs := fakeGateway(t, nil)
+	g.HeadroomFloor = 100
+	g.MemAvailable = func() (uint64, bool) { return 110, true }
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	if len(ask.asked) != 0 {
+		t.Errorf("asked %v, want nothing", ask.asked)
+	}
+	for _, want := range []string{`msg="gateway prefetch skipped under memory pressure"`, "reason=low_ram", "bytes=11", "mem_available=110", "floor=100"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("journal lacks %s: %s", want, logs)
+		}
+	}
+}
+
+// A machine already stalling on memory does not get more page-cache reads.
+func TestPrefetchSkipsOnHighPSI(t *testing.T) {
+	dir, _, _ := modelTree(t)
+	g, ask, logs := fakeGateway(t, nil)
+	g.MemPressure = func() (float64, bool) { return 25, true }
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	if len(ask.asked) != 0 {
+		t.Errorf("asked %v, want nothing", ask.asked)
+	}
+	for _, want := range []string{`msg="gateway prefetch skipped under memory pressure"`, "reason=memory_pressure", "full_avg10=25"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("journal lacks %s: %s", want, logs)
+		}
+	}
+}
+
+// Pressure that rises while a list is being read stops the rest of it.
+func TestPrefetchStopsMidListOnPSI(t *testing.T) {
+	dir, one, _ := modelTree(t)
+	g, ask, logs := fakeGateway(t, nil)
+	calls := 0
+	g.MemPressure = func() (float64, bool) {
+		calls++
+		if calls == 1 {
+			return 0, true
+		}
+		return 25, true
+	}
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	if want := []string{one}; !slices.Equal(ask.asked, want) {
+		t.Errorf("asked %v, want only %v", ask.asked, want)
+	}
+	for _, want := range []string{`msg="gateway prefetch stopped under memory pressure"`, "reason=memory_pressure", "full_avg10=25", "asked=1", "files=2"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("journal lacks %s: %s", want, logs)
+		}
+	}
+}
+
+// A box with no PSI, or no MemAvailable, keeps today's behavior: it warms.
+func TestPrefetchRunsWhenPSIUnknown(t *testing.T) {
+	dir, one, two := modelTree(t)
+	g, ask, _ := fakeGateway(t, nil)
+	g.MemAvailable = func() (uint64, bool) { return 0, false }
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	if want := []string{one, two}; !slices.Equal(ask.asked, want) {
+		t.Errorf("asked %v, want %v", ask.asked, want)
+	}
 }
 
 // A platform with no kernel page-cache interface says so for every file.

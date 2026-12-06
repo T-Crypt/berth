@@ -42,7 +42,9 @@ func TestStartPrefetchesTheEnginesFiles(t *testing.T) {
 	e := config.Engine{Name: "llama-server", Type: "llamacpp", URL: "http://" + addr,
 		Start: []string{os.Args[0]}, Serves: []string{"qwen3-8b"}, Prefetch: []string{dir}}
 	g := &Gateway{Socket: sock, Ready: 15 * time.Second, Key: testKey, Log: discard(),
-		Engines: []config.Engine{e},
+		Engines:      []config.Engine{e},
+		MemAvailable: func() (uint64, bool) { return 64 << 30, true },
+		MemPressure:  func() (float64, bool) { return 0, false },
 		Prefetch: func(p string) error {
 			mu.Lock()
 			asked = append(asked, p)

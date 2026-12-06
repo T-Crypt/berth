@@ -53,6 +53,9 @@ func TestMemPressure(t *testing.T) {
 	if v, ok := MemPressure(dir); !ok || v != 2.5 {
 		t.Fatalf("MemPressure = %v, %v, want 2.5 from the some line", v, ok)
 	}
+	if v, ok := MemFullPressure(dir); !ok || v != 9.99 {
+		t.Fatalf("MemFullPressure = %v, %v, want 9.99 from the full line", v, ok)
+	}
 	if _, ok := MemPressure(filepath.Join(dir, "none")); ok {
 		t.Fatal("missing PSI file must read as unavailable")
 	}
