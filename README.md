@@ -48,15 +48,21 @@ shows up as a stowaway: Berth reports its PID and memory and leaves it running.
 
 ### Berth and llama-swap
 
-Use both. llama-swap swaps the models in its own config, and does it well. Berth governs the
-whole card: llama-swap's models, ComfyUI, Ollama, vLLM, games, and any process that holds VRAM,
-including the ones neither tool started. With Berth beside it, llama-swap's next model waits
-for ComfyUI or the engine before it to give the memory back, and when a crashed process still
-holds part of the card, Berth names its PID and how much it holds, so you aren't hunting
-through `nvidia-smi` while a load fails. `berth wire llama-swap` adds the lease to every model
-in your config in one pass, and `--update` rewrites its own flags on a later run while it keeps
-the ones you added by hand. An upstream integration with llama-swap is planned, so the wrapper
-line goes away.
+Use both. llama-swap swaps the models it starts from its own config, on demand. Berth governs
+the whole card, and llama-swap itself runs under it: `berth wire llama-swap` adds the lease to
+every model in your config in one pass, and `--update` rewrites its own flags on a later run
+while it keeps the ones you added by hand.
+
+What Berth adds on top of llama-swap:
+
+| Berth adds | What it means for you |
+| --- | --- |
+| A lease over the whole card | ComfyUI, Ollama, vLLM, games and llama-swap's models take turns on one card |
+| A grant only after the driver shows memory free | The next model never loads onto memory a dying process still holds |
+| Stowaway reports | A process holding VRAM without a lease shows up with its PID and size |
+| ComfyUI job boundaries, holds and claims | An image job finishes before the handoff; a game or a call takes the card while it runs |
+| Priorities across engine types | A foreground chat drains a batch job; a batch job waits |
+| Re-attach after a daemon restart | Restarting berthd leaves running engines up and leased |
 
 ## What Berth does
 
@@ -176,7 +182,10 @@ line goes away.
   a request would run now and what the start costs, and `berth contract ENGINE` prints an engine's VRAM, RAM, turn
   and switch times, each marked declared, measured or unknown. The event log is kept on disk across restarts.
 - **Alerts** to the desktop or a webhook, `/metrics` for Prometheus, and `berth export` for
-  CSV or JSON.
+  CSV or JSON. Berth also watches the request log: when one model answers more than half of
+  its requests with a 5xx over 10 minutes, with at least 20 requests in that window, it
+  raises one `alert.raised` event and one desktop notification for that model. It clears the
+  alert when the model drops back below the threshold.
 
 **Built for agents and scripts**
 - **`berth skill install`** teaches Claude Code, Codex, OpenCode, Hermes Agent and other agents to ask Berth

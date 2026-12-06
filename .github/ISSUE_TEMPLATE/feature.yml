@@ -1,0 +1,33 @@
+name: Feature request
+description: A change that would make Berth work better for you
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem first. A concrete workflow and the command you run
+        today help us judge the change against the project's rules.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you cannot do today, and what it costs you.
+    validations:
+      required: true
+
+  - type: textarea
+    id: change
+    attributes:
+      label: The change you want
+      description: What Berth should do instead. A flag, command or config example is welcome.
+    validations:
+      required: true
+
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: The workaround, script or other tool you use now.
+    validations:
+      required: false

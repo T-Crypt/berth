@@ -6,7 +6,6 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/T-Crypt/berth/internal/proto"
@@ -26,8 +25,11 @@ func (g *Gateway) apiBatch(w http.ResponseWriter, r *http.Request) {
 		Max    float64 `json:"max"`
 		End    bool    `json:"end"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.Engine == "" {
+	body, ok := readLimitedBody(w, r, 1<<16)
+	if !ok {
+		return
+	}
+	if json.Unmarshal(body, &req) != nil || req.Engine == "" {
 		apiError(w, http.StatusBadRequest, `the body must be JSON like {"engine":"NAME","grace":30}`)
 		return
 	}

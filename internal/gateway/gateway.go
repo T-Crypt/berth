@@ -653,21 +653,236 @@ func causeLine(output string) string {
 	return pick
 }
 
+// maxRequestBody is the largest model request body the gateway reads: 256 MiB
+// of prompt text and images. A body past it is refused with 413 rather than
+// cut, which used to parse as a JSON failure and answer "the request needs a
+// model".
+const maxRequestBody = 256 << 20
+
+// readLimitedBody reads r.Body up to limit bytes. It answers 413 itself when
+// the body is larger, from the Content-Length before reading anything or from
+// the bytes read when a stream omits its length. The message names the limit.
+func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	tooLarge := func() {
+		apiErrorCode(w, http.StatusRequestEntityTooLarge, "body_too_large",
+			fmt.Sprintf("the request body is larger than the %s limit", bodyLimitName(limit)))
+	}
+	if r.ContentLength > limit {
+		tooLarge()
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "read body: "+err.Error())
+		return nil, false
+	}
+	if int64(len(body)) > limit {
+		tooLarge()
+		return nil, false
+	}
+	return body, true
+}
+
+// preflight refuses a request whose prompt cannot fit the context window a
+// live engine reports, before the engine fails late on it. A prompt no longer
+// in bytes than the window cannot need more tokens than it has bytes, so it
+// passes at once. Otherwise the engine counts the prompt with its own
+// tokenizer, and the request is refused only when that count is over the
+// window. A window of 0 means the engine reported none and the request
+// passes. It answers the request itself and returns false when it refuses.
+func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target, model string, body []byte, engines []proto.Engine) bool {
+	if !t.live {
+		return true
+	}
+	window, name := liveWindow(t.url, model, engines)
+	if window <= 0 {
+		return true
+	}
+	texts := promptTexts(body)
+	var nbytes int64
+	for _, s := range texts {
+		nbytes += int64(len(s))
+	}
+	// A token holds at least one byte, so this many bytes cannot need more
+	// tokens than the window.
+	if nbytes <= int64(window) {
+		return true
+	}
+	tokens, ok := g.countTokens(ctx, t, model, strings.Join(texts, "\n"))
+	if !ok || tokens <= window {
+		return true
+	}
+	msg := fmt.Sprintf("the prompt is %d tokens, and %s has a context window of %d tokens", tokens, name, window)
+	if alt := g.contextAlternative(ctx, t, model, window, engines); alt != "" {
+		msg += "; " + alt
+	}
+	apiErrorCode(w, http.StatusBadRequest, "context_exceeded", msg)
+	return false
+}
+
+// countTokens asks the live engine to tokenize text and returns the token
+// count. The chat template adds tokens on top, so the count is a lower bound
+// on what the request needs. Any failure returns ok false and the request
+// passes: a broken tokenizer endpoint must not stop traffic. llama-swap
+// reaches its model through /upstream/<model>; other engines answer
+// /tokenize. It sends the engine's own key when the engine has one.
+func (g *Gateway) countTokens(ctx context.Context, t target, model, text string) (int, bool) {
+	entry := g.engineEntry(t)
+	path := "/tokenize"
+	if entry != nil && entry.Type == "llama-swap" {
+		path = "/upstream/" + url.PathEscape(model) + "/tokenize"
+	}
+	payload, err := json.Marshal(map[string]string{"content": text})
+	if err != nil {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(t.url, "/")+path, bytes.NewReader(payload))
+	if err != nil {
+		return 0, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	g.engineAuth(entry, req)
+	resp, err := g.client().Do(req)
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, false
+	}
+	var out struct {
+		Tokens []int `json:"tokens"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&out) != nil || out.Tokens == nil {
+		return 0, false
+	}
+	return len(out.Tokens), true
+}
+
+// liveWindow is the context window the engine behind url reports for model:
+// the model's own window when it lists one, else the engine's. 0 means the
+// engine reports none.
+func liveWindow(url, model string, engines []proto.Engine) (int, string) {
+	want := strings.TrimRight(url, "/")
+	for _, e := range engines {
+		if strings.TrimRight(e.URL, "/") != want {
+			continue
+		}
+		window := e.Window
+		for _, m := range e.Models {
+			if m.Name == model && m.Window > 0 {
+				window = m.Window
+			}
+		}
+		return window, e.Name
+	}
+	return 0, ""
+}
+
+// contextAlternative names another way to run model when one has more room: a
+// live engine that lists the model with a larger window, else a configured
+// engine that serves it. It is empty when there is none. The listing call can
+// reach another engine, so it only runs on the refusal path.
+func (g *Gateway) contextAlternative(ctx context.Context, t target, model string, window int, engines []proto.Engine) string {
+	want := strings.TrimRight(t.url, "/")
+	for _, e := range engines {
+		if !e.Up || strings.TrimRight(e.URL, "/") == want {
+			continue
+		}
+		alt, _ := liveWindow(e.URL, model, engines)
+		if alt > window && slices.Contains(g.listed(ctx, e.URL), model) {
+			return fmt.Sprintf("%s lists %q with a %d-token window", e.Name, model, alt)
+		}
+	}
+	for i := range g.Engines {
+		e := &g.Engines[i]
+		if strings.TrimRight(e.URL, "/") != want && slices.Contains(e.Serves, model) {
+			return fmt.Sprintf("the configured engine %s serves %q", e.Name, model)
+		}
+	}
+	return ""
+}
+
+// promptTexts is every prompt text in a request body, in order: each
+// message's content (a string or text parts) and the top-level prompt (a
+// string, text parts, or a list of strings). Images and other parts
+// contribute nothing.
+func promptTexts(body []byte) []string {
+	var req struct {
+		Prompt   json.RawMessage `json:"prompt"`
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range req.Messages {
+		out = appendTexts(out, m.Content)
+	}
+	return appendTexts(out, req.Prompt)
+}
+
+// appendTexts adds the text in one content or prompt value to out: a string,
+// a list of text parts, or a list of strings. Anything else adds nothing.
+func appendTexts(out []string, raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return out
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return append(out, s)
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &parts) == nil {
+		for _, p := range parts {
+			if p.Type == "text" || p.Type == "" {
+				out = append(out, p.Text)
+			}
+		}
+		return out
+	}
+	var strs []string
+	if json.Unmarshal(raw, &strs) == nil {
+		return append(out, strs...)
+	}
+	return out
+}
+
+// bodyLimitName is a body limit for an error message: whole MiB when the
+// limit is whole MiB, else whole KiB. It reads the limit itself, so a changed
+// constant cannot leave the message behind.
+func bodyLimitName(limit int64) string {
+	if limit >= 1<<20 && limit%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", limit>>20)
+	}
+	return fmt.Sprintf("%d KiB", limit>>10)
+}
+
 // forward reads the model from the body, makes sure its engine is up (under
 // a lease), then proxies the request unchanged. A streaming request whose
 // engine is down gets the SSE preamble first, so the wait for the cold
 // start carries keep-alive comments and holds clients with idle timeouts.
 func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
-	if err != nil {
-		apiError(w, http.StatusBadRequest, "read body: "+err.Error())
+	body, ok := readLimitedBody(w, r, maxRequestBody)
+	if !ok {
 		return
 	}
 	var req struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
 	}
-	if json.Unmarshal(body, &req) != nil || req.Model == "" {
+	if err := json.Unmarshal(body, &req); err != nil {
+		apiError(w, http.StatusBadRequest, "the request body is not valid JSON: "+err.Error())
+		return
+	}
+	if req.Model == "" {
 		apiError(w, http.StatusBadRequest, "the request needs a model")
 		return
 	}
@@ -680,6 +895,9 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		notServed(w, req.Model, r.PathValue("card"))
+		return
+	}
+	if !g.preflight(r.Context(), w, t, req.Model, body, g.live()) {
 		return
 	}
 	preamble := false
