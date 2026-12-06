@@ -32,6 +32,9 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- On the Anthropic messages routes, a start failure and the other gateway errors use the Anthropic
+  error shape, as a JSON body and as a stream error event, so an Anthropic client reads them. The
+  OpenAI routes keep their shape, and the berth reason code stays in the message.
 - The gateway answers 413 for a request body over 256 MiB instead of cutting it and reporting a
   missing model. A body that is not valid JSON now gets its own message, apart from a body with no
   model. (#360)

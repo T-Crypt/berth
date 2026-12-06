@@ -33,7 +33,7 @@ func (g *Gateway) apiYield(w http.ResponseWriter, r *http.Request) {
 		Seconds float64 `json:"seconds"`
 		End     bool    `json:"end"`
 	}
-	body, ok := readLimitedBody(w, r, 1<<16)
+	body, ok := readLimitedBody(w, r, 1<<16, false)
 	if !ok {
 		return
 	}
@@ -85,7 +85,7 @@ func (g *Gateway) apiYield(w http.ResponseWriter, r *http.Request) {
 	// says it holds the card again.
 	if m.Resume {
 		if err := g.waitForWake(r.Context(), e.Name, since); err != nil {
-			g.startFailed(w, e.Name, e.Name, err)
+			g.startFailed(w, e.Name, e.Name, err, false)
 			return
 		}
 	}

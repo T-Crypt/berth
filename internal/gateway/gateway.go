@@ -492,13 +492,13 @@ func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool
 }
 
 // notServed is the 404 for a model no engine serves, on card when one is
-// named.
-func notServed(w http.ResponseWriter, model, card string) {
+// named. It uses the route's error shape.
+func notServed(w http.ResponseWriter, model, card string, anthropic bool) {
 	if card == "" {
-		apiError(w, http.StatusNotFound, fmt.Sprintf("no engine on this node serves %q (GET /v1/models lists what does)", model))
+		apiErrorFor(w, http.StatusNotFound, "", fmt.Sprintf("no engine on this node serves %q (GET /v1/models lists what does)", model), anthropic)
 		return
 	}
-	apiError(w, http.StatusNotFound, fmt.Sprintf("no engine on %s serves %q (GET /cards/%s/v1/models lists what does)", card, model, card))
+	apiErrorFor(w, http.StatusNotFound, "", fmt.Sprintf("no engine on %s serves %q (GET /cards/%s/v1/models lists what does)", card, model, card), anthropic)
 }
 
 func (g *Gateway) catalog(ctx context.Context, card string) []string {
@@ -563,6 +563,69 @@ func (g *Gateway) models(w http.ResponseWriter, r *http.Request) {
 
 func apiError(w http.ResponseWriter, code int, msg string) {
 	apiErrorCode(w, code, "", msg)
+}
+
+// anthropicPath is true for the routes an Anthropic client calls, including
+// the /cards/{card} forms. Those routes turn an error into the shape an
+// Anthropic client reads.
+func anthropicPath(path string) bool {
+	return strings.HasSuffix(path, "/v1/messages") || strings.HasSuffix(path, "/v1/messages/count_tokens")
+}
+
+// anthropicErrorType maps a berth status and reason code to an Anthropic error
+// type. no_berth, not_ready and outranked mean the engine could not start yet,
+// which overloaded_error says; the other statuses have their own types.
+func anthropicErrorType(status int, code string) string {
+	switch {
+	case code == "no_berth" || code == "not_ready" || code == "outranked":
+		return "overloaded_error"
+	case status == http.StatusNotFound:
+		return "not_found_error"
+	case status == http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case status == http.StatusBadRequest:
+		return "invalid_request_error"
+	default:
+		return "api_error"
+	}
+}
+
+// anthropicMessage keeps the berth reason code in the message text, since the
+// Anthropic error body has no code field.
+func anthropicMessage(code, msg string) string {
+	if code != "" {
+		return msg + " (berth code: " + code + ")"
+	}
+	return msg
+}
+
+// anthropicError is the Anthropic-shaped error body: {"type":"error",
+// "error":{"type":...,"message":...}}. The status stays berth's own (503 for
+// a start failure, as the OpenAI path uses); 529 is Anthropic's overloaded
+// code, and clients accept 503 with Retry-After already.
+func anthropicError(w http.ResponseWriter, status int, code, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	if status == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+		w.Header().Set("Retry-After", "30")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type": "error",
+		"error": map[string]any{
+			"type":    anthropicErrorType(status, code),
+			"message": anthropicMessage(code, msg),
+		},
+	})
+}
+
+// apiErrorFor writes the error in the shape the route's client reads: the
+// Anthropic body on an Anthropic route, the OpenAI body everywhere else.
+func apiErrorFor(w http.ResponseWriter, status int, code, msg string, anthropic bool) {
+	if anthropic {
+		anthropicError(w, status, code, msg)
+		return
+	}
+	apiErrorCode(w, status, code, msg)
 }
 
 // apiErrorCode is an OpenAI-shaped error with a reason code a client can
@@ -667,10 +730,10 @@ const maxRequestBody = 256 << 20
 // readLimitedBody reads r.Body up to limit bytes. It answers 413 itself when
 // the body is larger, from the Content-Length before reading anything or from
 // the bytes read when a stream omits its length. The message names the limit.
-func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, anthropic bool) ([]byte, bool) {
 	tooLarge := func() {
-		apiErrorCode(w, http.StatusRequestEntityTooLarge, "body_too_large",
-			fmt.Sprintf("the request body is larger than the %s limit", bodyLimitName(limit)))
+		apiErrorFor(w, http.StatusRequestEntityTooLarge, "body_too_large",
+			fmt.Sprintf("the request body is larger than the %s limit", bodyLimitName(limit)), anthropic)
 	}
 	if r.ContentLength > limit {
 		tooLarge()
@@ -678,7 +741,7 @@ func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byt
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		apiError(w, http.StatusBadRequest, "read body: "+err.Error())
+		apiErrorFor(w, http.StatusBadRequest, "", "read body: "+err.Error(), anthropic)
 		return nil, false
 	}
 	if int64(len(body)) > limit {
@@ -875,7 +938,8 @@ func bodyLimitName(limit int64) string {
 // engine is down gets the SSE preamble first, so the wait for the cold
 // start carries keep-alive comments and holds clients with idle timeouts.
 func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
-	body, ok := readLimitedBody(w, r, maxRequestBody)
+	anthropic := anthropicPath(r.URL.Path)
+	body, ok := readLimitedBody(w, r, maxRequestBody, anthropic)
 	if !ok {
 		return
 	}
@@ -884,11 +948,11 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		Stream bool   `json:"stream"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		apiError(w, http.StatusBadRequest, "the request body is not valid JSON: "+err.Error())
+		apiErrorFor(w, http.StatusBadRequest, "", "the request body is not valid JSON: "+err.Error(), anthropic)
 		return
 	}
 	if req.Model == "" {
-		apiError(w, http.StatusBadRequest, "the request needs a model")
+		apiErrorFor(w, http.StatusBadRequest, "", "the request needs a model", anthropic)
 		return
 	}
 	t, ok := g.resolve(r.Context(), req.Model, r.PathValue("card"))
@@ -899,7 +963,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !ok {
-		notServed(w, req.Model, r.PathValue("card"))
+		notServed(w, req.Model, r.PathValue("card"), anthropic)
 		return
 	}
 	if !g.preflight(r.Context(), w, t, req.Model, body, g.live()) {
@@ -915,14 +979,14 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 			var err error
 			fb, waited, err = g.waitPrimary(r.Context(), t.engine, w)
 			if err != nil {
-				g.sseFailure(w, t.engine.Name, req.Model, err)
+				g.sseFailure(w, t.engine.Name, req.Model, err, anthropic)
 				return
 			}
 		} else {
 			var err error
 			fb, waited, err = g.waitPrimary(r.Context(), t.engine, nil)
 			if err != nil {
-				g.startFailed(w, t.engine.Name, req.Model, err)
+				g.startFailed(w, t.engine.Name, req.Model, err, anthropic)
 				return
 			}
 		}
@@ -968,17 +1032,31 @@ func ssePreamble(w http.ResponseWriter) {
 	_ = http.NewResponseController(w).Flush()
 }
 
-// sseFailure answers a streaming request whose engine would not come up:
-// the same OpenAI-shaped error the 503 path carries, as one SSE event, then
-// DONE as its own event. A client joins the data lines of one event, so the
-// two on one event read as JSON followed by "[DONE]", which does not parse.
-func (g *Gateway) sseFailure(w http.ResponseWriter, engine, what string, err error) {
+// sseFailure answers a streaming request whose engine would not come up. An
+// Anthropic route gets an error event in the Anthropic streaming shape, with
+// no DONE after it. Every other route gets the OpenAI-shaped error as one SSE
+// event, then DONE as its own event. A client joins the data lines of one
+// event, so the two on one event read as JSON followed by "[DONE]", which does
+// not parse.
+func (g *Gateway) sseFailure(w http.ResponseWriter, engine, what string, err error, anthropic bool) {
 	code := ""
 	var se *startError
 	if errors.As(err, &se) {
 		code = se.code
 	}
 	g.log().Warn("gateway start failed", "engine", engine, "request", what, "code", code, "err", err)
+	if anthropic {
+		b, _ := json.Marshal(map[string]any{
+			"type": "error",
+			"error": map[string]any{
+				"type":    anthropicErrorType(http.StatusServiceUnavailable, code),
+				"message": anthropicMessage(code, err.Error()),
+			},
+		})
+		fmt.Fprintf(w, "event: error\ndata: %s\n\n", b)
+		_ = http.NewResponseController(w).Flush()
+		return
+	}
 	b, _ := json.Marshal(berthError(code, err.Error()))
 	fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
 	_ = http.NewResponseController(w).Flush()
@@ -1004,12 +1082,12 @@ func (g *Gateway) wait(w http.ResponseWriter, r *http.Request) {
 	}
 	t, ok := g.resolve(r.Context(), model, r.PathValue("card"))
 	if !ok {
-		notServed(w, model, r.PathValue("card"))
+		notServed(w, model, r.PathValue("card"), false)
 		return
 	}
 	if !t.live {
 		if err := g.ensure(r.Context(), t.engine, false); err != nil {
-			g.startFailed(w, t.engine.Name, model, err)
+			g.startFailed(w, t.engine.Name, model, err, false)
 			return
 		}
 	}
@@ -1018,8 +1096,8 @@ func (g *Gateway) wait(w http.ResponseWriter, r *http.Request) {
 }
 
 // startFailed answers a request whose engine would not come up: a 503
-// carrying the reason code a client can branch on.
-func (g *Gateway) startFailed(w http.ResponseWriter, engine, what string, err error) {
+// carrying the reason code a client can branch on, in the route's error shape.
+func (g *Gateway) startFailed(w http.ResponseWriter, engine, what string, err error, anthropic bool) {
 	code := ""
 	var se *startError
 	if errors.As(err, &se) {
@@ -1035,7 +1113,7 @@ func (g *Gateway) startFailed(w http.ResponseWriter, engine, what string, err er
 			w.Header().Set("X-Berth-Start-Estimate", fmt.Sprintf("%d; lower-bound", int((se.estimate+time.Second-1)/time.Second)))
 		}
 	}
-	apiErrorCode(w, http.StatusServiceUnavailable, code, err.Error())
+	apiErrorFor(w, http.StatusServiceUnavailable, code, err.Error(), anthropic)
 }
 
 // comfyTarget finds ComfyUI: a live one first (it takes the prompt
@@ -1113,7 +1191,7 @@ func (g *Gateway) comfyPrompt(w http.ResponseWriter, r *http.Request, switched b
 	}
 	if !t.live {
 		if err := g.ensure(r.Context(), t.engine, switched); err != nil {
-			g.startFailed(w, t.engine.Name, "prompt", err)
+			g.startFailed(w, t.engine.Name, "prompt", err, false)
 			return
 		}
 	}

@@ -1084,7 +1084,7 @@ func TestQueuedStartHeaders(t *testing.T) {
 		})
 		g := &Gateway{Socket: sock, Log: slogDiscard()}
 		w := httptest.NewRecorder()
-		g.startFailed(w, "e", "m", g.queued(&config.Engine{Name: "e"}, &startError{code: "not_ready", msg: "e did not answer"}))
+		g.startFailed(w, "e", "m", g.queued(&config.Engine{Name: "e"}, &startError{code: "not_ready", msg: "e did not answer"}), false)
 		h := w.Result().Header
 		got := [...]string{h.Get("Retry-After"), h.Get("X-Berth-Queue-Position"), h.Get("X-Berth-Start-Estimate")}
 		if got != [...]string{tc.retry, tc.queue, tc.start} {
