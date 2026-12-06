@@ -21,6 +21,9 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- The gateway answers 413 for a request body over 256 MiB instead of cutting it and reporting a
+  missing model. A body that is not valid JSON now gets its own message, apart from a body with no
+  model. (#360)
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer
   holds the card through the built-in gamescope claim. (#337)
 - A berthd that restarts now sees a live `berth run` or `berth train` engine, even when its wrapper
