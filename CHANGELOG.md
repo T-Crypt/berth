@@ -6,6 +6,12 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- A drain no longer writes KV snapshots to disk before it parks. A park keeps the engine's KV in RAM, so the
+  snapshot was wasted; it now runs only when the park is refused, fails, or is not offered. An evicted parked
+  engine still saves before it stops, unless it is checkpointed and cannot answer.
+
 ### Documentation
 
 - The README compares Berth with llama-swap in a short table: the whole card, the driver check,
@@ -29,6 +35,9 @@ has a matching GitHub release whose body comes from its section below.
 - `settle = "5s"` on a `[[claim]]` hold makes the process last that long before the hold drains
   anyone. A screenshot script or a launcher probe that runs for a few seconds no longer takes the
   card from its holder. (#337)
+- berthd raises one `alert.raised` event and one notification when a model answers more than half of
+  its requests with a 5xx over 10 minutes (at least 20 requests), and clears it when the model
+  recovers. It checks the in-memory request log once a minute and keeps the state in memory.
 
 ### Fixed
 
@@ -38,6 +47,11 @@ has a matching GitHub release whose body comes from its section below.
 - The gateway answers 413 for a request body over 256 MiB instead of cutting it and reporting a
   missing model. A body that is not valid JSON now gets its own message, apart from a body with no
   model. (#360)
+- The gateway's page-cache prefetch no longer adds reads when the machine is short of RAM. It does not
+  start when `MemAvailable` minus the files' total size is below the gateway's headroom floor, or when PSI
+  memory `full avg10` is above 10 percent. It stops between files when that figure crosses 10. A machine
+  without PSI or `MemAvailable` keeps the old behavior. Set an engine's `prefetch = []` to turn its prefetch
+  off.
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer
   holds the card through the built-in gamescope claim. (#337)
 - A berthd that restarts now sees a live `berth run` or `berth train` engine, even when its wrapper

@@ -931,15 +931,16 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 			return
 		}
 	}
-	// KV snapshots ride the boundary: with nothing generating, the idle
-	// slots save their prompt caches, before the park step or anything
-	// stops the engine. A failure here never changes the stop ladder.
-	kvSave(o, done, say)
 	// The park step sits after the boundary, before anything stops the
 	// engine: on admission the weights move to RAM, the lease is held
-	// parked, and the stop ladder never runs.
+	// parked, and the stop ladder never runs. A park writes no snapshot:
+	// a checkpoint or a llama.cpp-style offload keeps the prompt cache in
+	// RAM. vLLM's level-1 sleep discards its KV, but kvSave reads only
+	// llama.cpp /slots, so a vLLM engine never had a snapshot to lose.
 	if o.Park != nil || o.Hook {
 		if line.isParked() && o.Checkpoint {
+			// A checkpointed engine cannot shut down while its CUDA calls
+			// are locked, so it cannot answer a slot save either.
 			say("killing checkpointed %s: it cannot shut down while its CUDA calls are locked", o.Engine)
 			line.askStop()
 			kill(cmd)
@@ -951,7 +952,11 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 			return
 		}
 	}
-	// From here every step ends the engine.
+	// From here every step ends the engine, so the idle slots save their
+	// prompt caches first. A parked engine that is about to stop still
+	// serves its HTTP API unless it is checkpointed (handled above). A
+	// failure here never changes the stop ladder.
+	kvSave(o, done, say)
 	line.askStop()
 	if o.DrainPost != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
