@@ -49,9 +49,12 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
-- A drain no longer writes KV snapshots to disk before it parks. A park keeps the engine's KV in RAM, so the
-  snapshot was wasted; it now runs only when the park is refused, fails, or is not offered. An evicted parked
-  engine still saves before it stops, unless it is checkpointed and cannot answer.
+- A drain no longer writes KV snapshots to disk before it parks. A checkpoint or a llama.cpp-style offload keeps
+  the prompt cache in RAM, so the snapshot was wasted; it now runs only when the park is refused, fails, or is not
+  offered. An evicted parked engine still saves before it stops, unless it is checkpointed and cannot answer.
+- A stop signal sent to `berth run` right after its grant no longer kills the wrapper and leaves the engine
+  running without it. The wrapper told berthd it was attached before its signal handler was installed; it now
+  attaches only after the handler is in place.
 - On the Anthropic messages routes, a start failure and the other gateway errors use the Anthropic
   error shape, as a JSON body and as a stream error event, so an Anthropic client reads them. The
   OpenAI routes keep their shape, and the berth reason code stays in the message.
