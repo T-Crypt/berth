@@ -933,8 +933,10 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 	}
 	// The park step sits after the boundary, before anything stops the
 	// engine: on admission the weights move to RAM, the lease is held
-	// parked, and the stop ladder never runs. A parked engine keeps its
-	// KV in RAM, so no snapshot goes to disk for it.
+	// parked, and the stop ladder never runs. A park writes no snapshot:
+	// a checkpoint or a llama.cpp-style offload keeps the prompt cache in
+	// RAM. vLLM's level-1 sleep discards its KV, but kvSave reads only
+	// llama.cpp /slots, so a vLLM engine never had a snapshot to lose.
 	if o.Park != nil || o.Hook {
 		if line.isParked() && o.Checkpoint {
 			// A checkpointed engine cannot shut down while its CUDA calls
