@@ -25,7 +25,7 @@ func (g *Gateway) apiBatch(w http.ResponseWriter, r *http.Request) {
 		Max    float64 `json:"max"`
 		End    bool    `json:"end"`
 	}
-	body, ok := readLimitedBody(w, r, 1<<16, "64 KiB")
+	body, ok := readLimitedBody(w, r, 1<<16)
 	if !ok {
 		return
 	}

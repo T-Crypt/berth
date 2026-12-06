@@ -154,7 +154,7 @@ func (g *Gateway) scheduleAsk(w http.ResponseWriter, msg proto.Msg, ok int) {
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	body, ok := readLimitedBody(w, r, 1<<16, "64 KiB")
+	body, ok := readLimitedBody(w, r, 1<<16)
 	if !ok {
 		return false
 	}

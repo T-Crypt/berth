@@ -649,20 +649,19 @@ func causeLine(output string) string {
 	return pick
 }
 
-// maxRequestBody is the largest model request body the gateway reads: 64 MiB
+// maxRequestBody is the largest model request body the gateway reads: 256 MiB
 // of prompt text and images. A body past it is refused with 413 rather than
 // cut, which used to parse as a JSON failure and answer "the request needs a
 // model".
-const maxRequestBody = 64 << 20
+const maxRequestBody = 256 << 20
 
 // readLimitedBody reads r.Body up to limit bytes. It answers 413 itself when
 // the body is larger, from the Content-Length before reading anything or from
-// the bytes read when a stream omits its length. size names the same limit for
-// the message, e.g. "64 MiB".
-func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, size string) ([]byte, bool) {
+// the bytes read when a stream omits its length. The message names the limit.
+func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	tooLarge := func() {
 		apiErrorCode(w, http.StatusRequestEntityTooLarge, "body_too_large",
-			fmt.Sprintf("the request body is larger than the %s limit", size))
+			fmt.Sprintf("the request body is larger than the %s limit", bodyLimitName(limit)))
 	}
 	if r.ContentLength > limit {
 		tooLarge()
@@ -681,11 +680,12 @@ func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, size s
 }
 
 // preflight refuses a request whose prompt cannot fit the context window a
-// live engine reports, before the engine fails late on it. The estimate is
-// bytes/4, a lower bound on the tokens the prompt needs, so a request that
-// would fit is never refused. A window of 0 means the engine reported none
-// and the request passes. It answers the request itself and returns false
-// when it refuses.
+// live engine reports, before the engine fails late on it. A prompt no longer
+// in bytes than the window cannot need more tokens than it has bytes, so it
+// passes at once. Otherwise the engine counts the prompt with its own
+// tokenizer, and the request is refused only when that count is over the
+// window. A window of 0 means the engine reported none and the request
+// passes. It answers the request itself and returns false when it refuses.
 func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target, model string, body []byte, engines []proto.Engine) bool {
 	if !t.live {
 		return true
@@ -694,16 +694,67 @@ func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target
 	if window <= 0 {
 		return true
 	}
-	est := promptBytes(body) / 4
-	if est <= int64(window) {
+	texts := promptTexts(body)
+	var nbytes int64
+	for _, s := range texts {
+		nbytes += int64(len(s))
+	}
+	// A token holds at least one byte, so this many bytes cannot need more
+	// tokens than the window.
+	if nbytes <= int64(window) {
 		return true
 	}
-	msg := fmt.Sprintf("the prompt needs about %d tokens by a lower-bound estimate (bytes/4), and %s has a context window of %d tokens", est, name, window)
+	tokens, ok := g.countTokens(ctx, t, model, strings.Join(texts, "\n"))
+	if !ok || tokens <= window {
+		return true
+	}
+	msg := fmt.Sprintf("the prompt is %d tokens, and %s has a context window of %d tokens", tokens, name, window)
 	if alt := g.contextAlternative(ctx, t, model, window, engines); alt != "" {
 		msg += "; " + alt
 	}
 	apiErrorCode(w, http.StatusBadRequest, "context_exceeded", msg)
 	return false
+}
+
+// countTokens asks the live engine to tokenize text and returns the token
+// count. The chat template adds tokens on top, so the count is a lower bound
+// on what the request needs. Any failure returns ok false and the request
+// passes: a broken tokenizer endpoint must not stop traffic. llama-swap
+// reaches its model through /upstream/<model>; other engines answer
+// /tokenize. It sends the engine's own key when the engine has one.
+func (g *Gateway) countTokens(ctx context.Context, t target, model, text string) (int, bool) {
+	entry := g.engineEntry(t)
+	path := "/tokenize"
+	if entry != nil && entry.Type == "llama-swap" {
+		path = "/upstream/" + url.PathEscape(model) + "/tokenize"
+	}
+	payload, err := json.Marshal(map[string]string{"content": text})
+	if err != nil {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(t.url, "/")+path, bytes.NewReader(payload))
+	if err != nil {
+		return 0, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	g.engineAuth(entry, req)
+	resp, err := g.client().Do(req)
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, false
+	}
+	var out struct {
+		Tokens []int `json:"tokens"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&out) != nil || out.Tokens == nil {
+		return 0, false
+	}
+	return len(out.Tokens), true
 }
 
 // liveWindow is the context window the engine behind url reports for model:
@@ -750,11 +801,11 @@ func (g *Gateway) contextAlternative(ctx context.Context, t target, model string
 	return ""
 }
 
-// promptBytes is the bytes of prompt text in a request body: each message's
-// content (a string or text parts) and the top-level prompt (a string, text
-// parts, or a list of strings). Images and other parts count nothing. It
-// feeds the lower-bound estimate tokens >= bytes/4.
-func promptBytes(body []byte) int64 {
+// promptTexts is every prompt text in a request body, in order: each
+// message's content (a string or text parts) and the top-level prompt (a
+// string, text parts, or a list of strings). Images and other parts
+// contribute nothing.
+func promptTexts(body []byte) []string {
 	var req struct {
 		Prompt   json.RawMessage `json:"prompt"`
 		Messages []struct {
@@ -762,47 +813,52 @@ func promptBytes(body []byte) int64 {
 		} `json:"messages"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		return 0
+		return nil
 	}
-	var n int64
+	var out []string
 	for _, m := range req.Messages {
-		n += textBytes(m.Content)
+		out = appendTexts(out, m.Content)
 	}
-	return n + textBytes(req.Prompt)
+	return appendTexts(out, req.Prompt)
 }
 
-// textBytes is the bytes of text in one content or prompt value: a string, a
-// list of text parts, or a list of strings. Anything else counts 0.
-func textBytes(raw json.RawMessage) int64 {
+// appendTexts adds the text in one content or prompt value to out: a string,
+// a list of text parts, or a list of strings. Anything else adds nothing.
+func appendTexts(out []string, raw json.RawMessage) []string {
 	if len(raw) == 0 {
-		return 0
+		return out
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return int64(len(s))
+		return append(out, s)
 	}
 	var parts []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
 	if json.Unmarshal(raw, &parts) == nil {
-		var n int64
 		for _, p := range parts {
 			if p.Type == "text" || p.Type == "" {
-				n += int64(len(p.Text))
+				out = append(out, p.Text)
 			}
 		}
-		return n
+		return out
 	}
 	var strs []string
 	if json.Unmarshal(raw, &strs) == nil {
-		var n int64
-		for _, s := range strs {
-			n += int64(len(s))
-		}
-		return n
+		return append(out, strs...)
 	}
-	return 0
+	return out
+}
+
+// bodyLimitName is a body limit for an error message: whole MiB when the
+// limit is whole MiB, else whole KiB. It reads the limit itself, so a changed
+// constant cannot leave the message behind.
+func bodyLimitName(limit int64) string {
+	if limit >= 1<<20 && limit%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", limit>>20)
+	}
+	return fmt.Sprintf("%d KiB", limit>>10)
 }
 
 // forward reads the model from the body, makes sure its engine is up (under
@@ -810,7 +866,7 @@ func textBytes(raw json.RawMessage) int64 {
 // engine is down gets the SSE preamble first, so the wait for the cold
 // start carries keep-alive comments and holds clients with idle timeouts.
 func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
-	body, ok := readLimitedBody(w, r, maxRequestBody, "64 MiB")
+	body, ok := readLimitedBody(w, r, maxRequestBody)
 	if !ok {
 		return
 	}
