@@ -55,13 +55,37 @@ func MemPressure(root string) (float64, bool) {
 	return v, true
 }
 
+// MemFullPressure is the "full avg10" figure of the kernel's memory
+// pressure (PSI): the share of the last 10 seconds in which every task
+// stalled on memory, 0..100. ok is false when the file is absent, as on
+// older kernels and off Linux; Windows has no PSI.
+func MemFullPressure(root string) (float64, bool) {
+	f, err := os.Open(procRoot(root) + "/pressure/memory")
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	v, err := psiFullAvg10(f)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 // psiSomeAvg10 reads the avg10 figure from the "some" line of a PSI
 // file.
-func psiSomeAvg10(r io.Reader) (float64, error) {
+func psiSomeAvg10(r io.Reader) (float64, error) { return psiAvg10(r, "some") }
+
+// psiFullAvg10 reads the avg10 figure from the "full" line of a PSI
+// file.
+func psiFullAvg10(r io.Reader) (float64, error) { return psiAvg10(r, "full") }
+
+// psiAvg10 returns the avg10 figure of the named line in a PSI file.
+func psiAvg10(r io.Reader, name string) (float64, error) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		line := sc.Text()
-		if !strings.HasPrefix(line, "some ") {
+		if !strings.HasPrefix(line, name+" ") {
 			continue
 		}
 		for _, f := range strings.Fields(line) {
@@ -72,7 +96,7 @@ func psiSomeAvg10(r io.Reader) (float64, error) {
 			return strconv.ParseFloat(v, 64)
 		}
 	}
-	return 0, errors.New("no some line")
+	return 0, errors.New("no " + name + " line")
 }
 
 // Read reads the /proc counters: CPU over the interval since the last
