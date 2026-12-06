@@ -649,21 +649,55 @@ func causeLine(output string) string {
 	return pick
 }
 
+// maxRequestBody is the largest model request body the gateway reads: 64 MiB
+// of prompt text and images. A body past it is refused with 413 rather than
+// cut, which used to parse as a JSON failure and answer "the request needs a
+// model".
+const maxRequestBody = 64 << 20
+
+// readLimitedBody reads r.Body up to limit bytes. It answers 413 itself when
+// the body is larger, from the Content-Length before reading anything or from
+// the bytes read when a stream omits its length. size names the same limit for
+// the message, e.g. "64 MiB".
+func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, size string) ([]byte, bool) {
+	tooLarge := func() {
+		apiErrorCode(w, http.StatusRequestEntityTooLarge, "body_too_large",
+			fmt.Sprintf("the request body is larger than the %s limit", size))
+	}
+	if r.ContentLength > limit {
+		tooLarge()
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "read body: "+err.Error())
+		return nil, false
+	}
+	if int64(len(body)) > limit {
+		tooLarge()
+		return nil, false
+	}
+	return body, true
+}
+
 // forward reads the model from the body, makes sure its engine is up (under
 // a lease), then proxies the request unchanged. A streaming request whose
 // engine is down gets the SSE preamble first, so the wait for the cold
 // start carries keep-alive comments and holds clients with idle timeouts.
 func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
-	if err != nil {
-		apiError(w, http.StatusBadRequest, "read body: "+err.Error())
+	body, ok := readLimitedBody(w, r, maxRequestBody, "64 MiB")
+	if !ok {
 		return
 	}
 	var req struct {
 		Model  string `json:"model"`
 		Stream bool   `json:"stream"`
 	}
-	if json.Unmarshal(body, &req) != nil || req.Model == "" {
+	if err := json.Unmarshal(body, &req); err != nil {
+		apiError(w, http.StatusBadRequest, "the request body is not valid JSON: "+err.Error())
+		return
+	}
+	if req.Model == "" {
 		apiError(w, http.StatusBadRequest, "the request needs a model")
 		return
 	}

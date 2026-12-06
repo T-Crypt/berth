@@ -12,7 +12,6 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -195,9 +194,8 @@ type stepReply struct {
 // likely to take, what the total is a lower bound on, which engine to
 // prefetch at each step, and which engines to keep parked.
 func (g *Gateway) plan(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		apiError(w, http.StatusBadRequest, "read body: "+err.Error())
+	body, ok := readLimitedBody(w, r, 1<<20, "1 MiB")
+	if !ok {
 		return
 	}
 	var req struct {
