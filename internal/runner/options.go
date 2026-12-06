@@ -20,7 +20,7 @@ import (
 type Over struct {
 	Socket string
 	// Front is berth run --front: the engine's door, for park =
-	// "checkpoint". It is a run's own address, so no entry carries it.
+	// "checkpoint". A set flag wins over the entry's front.
 	Front      string
 	Group      string
 	Pinned     bool
@@ -112,7 +112,11 @@ func OptionsFor(e *config.Engine, o Over) Options {
 	// with cuda-checkpoint. The front picks the engine's base; the probe
 	// says when a restore serves again.
 	if e.Park == "checkpoint" {
-		opts.Checkpoint, opts.Front, opts.ParkProbe = true, o.Front, probe
+		frontAddr := e.Front
+		if o.Front != "" {
+			frontAddr = o.Front
+		}
+		opts.Checkpoint, opts.Front, opts.ParkProbe = true, frontAddr, probe
 	}
 	// lend = "hook" gives the run its engine's lend calls. berthd asks for a
 	// lend only from a run whose entry has them: the protocol base is

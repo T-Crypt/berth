@@ -11,6 +11,11 @@ has a matching GitHub release whose body comes from its section below.
 - `settle = "5s"` on a `[[claim]]` hold makes the process last that long before the hold drains
   anyone. A screenshot script or a launcher probe that runs for a few seconds no longer takes the
   card from its holder. (#337)
+- `front = "127.0.0.1:PORT"` on a `[[engine]]` entry gives an engine the gateway starts the same
+  door `berth run --front` gives a llama-swap model. With `park = "checkpoint"` and
+  `{{BERTH_PORT}}` in `start`, a request to the front waits on Berth while the engine sleeps, and
+  the gateway resumes the parked lease before it forwards. `front` is refused on a `type =
+  "comfyui"` entry.
 
 ### Fixed
 

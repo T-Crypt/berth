@@ -110,7 +110,7 @@ func runEngine(c *Context, training bool) int {
 	applyEngineEntry(c, &e, engineFlags{
 		priority: prio, needsMiB: &needs, drainPost: drainPost, drainSlots: drainSlots,
 		drainComfyUI: drainComfy, keepComfyUI: keepComfy, drainMax: drainMax, minTurn: minTurn,
-		window: &win, container: container, compose: composeFile,
+		window: &win, container: container, compose: composeFile, front: frontAddr,
 	})
 	if c.Changed("learn-size") {
 		e.LearnSize = *learnSize
@@ -161,7 +161,7 @@ func runEngine(c *Context, training bool) int {
 			return c.fail(Systemf("%v", err))
 		}
 	}
-	if err := checkFront(e.Park, *frontAddr, argv); err != nil {
+	if err := checkFront(e.Park, e.Front, argv); err != nil {
 		return c.fail(Systemf("%v", err))
 	}
 	e.Name = *engine
@@ -187,7 +187,7 @@ func runEngine(c *Context, training bool) int {
 	// Nothing here goes to stdout: the engine owns it. berth's own notices are
 	// diagnostics on stderr, and --quiet never hides the unprotected warning.
 	return runner.Run(runner.OptionsFor(&e, runner.Over{
-		Socket: *sock, Front: *frontAddr, Group: *group, Pinned: *pinned, Training: training, Exclusive: *exclusiveMode, Switched: *switched, Wait: *wait, Grace: *grace,
+		Socket: *sock, Front: e.Front, Group: *group, Pinned: *pinned, Training: training, Exclusive: *exclusiveMode, Switched: *switched, Wait: *wait, Grace: *grace,
 		FailClosed: *failClosed, Argv: argv, Stderr: c.Err, Log: c.Log(),
 	}))
 }
@@ -249,6 +249,7 @@ type engineFlags struct {
 	window       *proto.Window
 	container    *string
 	compose      *string
+	front        *string
 }
 
 // applyEngineEntry folds the run's flags into the engine's entry copy e:
@@ -259,6 +260,7 @@ func applyEngineEntry(c *Context, e *config.Engine, f engineFlags) {
 	drainSlots, drainComfy, keepComfy := f.drainSlots, f.drainComfyUI, f.keepComfyUI
 	drainMax, minTurn, window := f.drainMax, f.minTurn, f.window
 	container, composeFile := f.container, f.compose
+	frontAddr := f.front
 	notice := func(flag, key, toml string) {
 		fmt.Fprintf(c.Err, "berth: --%s overrides berth.toml %s = %s for %s\n", flag, key, toml, e.Name)
 	}
@@ -323,6 +325,12 @@ func applyEngineEntry(c *Context, e *config.Engine, f engineFlags) {
 			notice("window", "window", e.Window.String())
 		}
 		e.Window = *window
+	}
+	if c.Changed("front") {
+		if e.Front != "" && e.Front != *frontAddr {
+			notice("front", "front", e.Front)
+		}
+		e.Front = *frontAddr
 	}
 }
 
