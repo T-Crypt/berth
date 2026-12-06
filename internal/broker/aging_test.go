@@ -195,3 +195,59 @@ func TestAgeAfterOff(t *testing.T) {
 		}
 	}
 }
+
+// Aging changes ordering only: an aged batch waiter still asks for a batch
+// holder as a batch request, so the drain gets no preempt ceiling.
+func TestAgedBatchWaiterGivesABatchHolderNoCeiling(t *testing.T) {
+	b, clk := startTurnBroker(t, procs.Map{})
+	b.cfg.PreemptAfter = 2 * time.Minute
+	holder := must(t, acquire(b, Request{Engine: "comfyui", Priority: Batch, Needs: 20 * GiB, MinTurn: time.Minute}))
+
+	batch := acquireW(b, Request{Engine: "pocket", Priority: Batch, Needs: 20 * GiB})
+	firstReason(t, batch)
+
+	// The minimum turn ends and the waiter ages in the same pass.
+	clk.set(turnBase.Add(11 * time.Minute))
+	b.Tick(context.Background())
+
+	select {
+	case d := <-holder.Drains():
+		if d.MaxWait != 0 {
+			t.Errorf("drain ceiling = %s, want none: the waiter's raw class is batch", d.MaxWait)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the aged batch waiter did not drain the batch holder")
+	}
+}
+
+// An aged batch waiter that no drain can help keeps its reason, but a later
+// waiter that fits beside the blocker is granted.
+func TestAgedHeadWaiterDoesNotBlockASizedWaiter(t *testing.T) {
+	b, clk := startTurnBroker(t, procs.Map{})
+	must(t, acquire(b, Request{Engine: "game", Priority: Foreground, Needs: 12 * GiB}))
+
+	batch := acquireW(b, Request{Engine: "pocket", Priority: Batch})
+	firstReason(t, batch)
+
+	clk.set(turnBase.Add(11 * time.Minute))
+	b.Tick(context.Background())
+
+	// The aged batch waiter wants the whole card and a foreground holder
+	// blocks it; a 4 GiB interactive request fits beside that holder.
+	chat := must(t, acquire(b, Request{Engine: "chat", Priority: Interactive, Needs: 4 * GiB}))
+	if chat == nil {
+		t.Fatal("the sized interactive waiter was not granted")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.queue) != 1 || b.queue[0].engine != "pocket" {
+		names := make([]string, len(b.queue))
+		for i, w := range b.queue {
+			names[i] = w.engine
+		}
+		t.Fatalf("queue = %v, want the batch waiter still waiting", names)
+	}
+	if why := b.queue[0].lastWait; !strings.Contains(why, "held by") {
+		t.Fatalf("batch waiter reason = %q, want the foreground holder named", why)
+	}
+}

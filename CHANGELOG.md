@@ -20,7 +20,9 @@ has a matching GitHub release whose body comes from its section below.
   `lease.promoted` event with the wait that aged it. Aging never lifts a waiter over a foreground, hold, pinned or
   training holder, and `min_turn` still protects a holder. Set `age_after` under `[priority]` to a fixed limit, or
   to `"0s"` (or a negative value) to turn aging off. With no key, the limit is automatic. An aged batch waiter
-  ranks as interactive, so it can drain an interactive holder through the normal equal-priority rules.
+  ranks as interactive, so it can drain an interactive holder through the normal equal-priority rules. Aging
+  changes the order only: an aged batch waiter keeps its batch class for the `preempt_after` ceiling. An aged
+  waiter that no drain can help no longer blocks a later waiter that fits beside the holder.
 - A drain for a strictly higher-priority request now waits at most 2 minutes for the holder's request boundary,
   then stops the engine through the normal ladder (drain URL, SIGTERM, SIGKILL). Before, a batch job that kept its
   engine busy held the card until the waiter's `--wait` ran out. A batch request or ComfyUI job still running after

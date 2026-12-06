@@ -1284,8 +1284,8 @@ func (b *Broker) schedule(now time.Time) {
 	for _, w := range later {
 		b.setWait(w, fmt.Sprintf("outside its window %s; opens in %s", w.window, opensIn(w.window.Opens(now))))
 	}
-	for len(b.queue) > 0 {
-		w := b.queue[0]
+	for i := 0; i < len(b.queue); {
+		w := b.queue[i]
 		// A fresh daemon does not yet know what engines that ran under the
 		// last one hold; granting now could put a second engine on a card
 		// that is already full. The Tick after the window lifts this.
@@ -1305,7 +1305,8 @@ func (b *Broker) schedule(now time.Time) {
 			// nothing until every card fits; its gang grants them all
 			// at once. Until then it keeps its place at the head.
 			b.setWait(w, fmt.Sprintf("fits on %s; waiting for its other cards", b.cfg.Card))
-			b.notifyWait(b.queue[1:], fmt.Sprintf("next in line: %s waits for its other cards", w.engine))
+			others := slices.DeleteFunc(slices.Clone(b.queue), func(q *lease) bool { return q == w })
+			b.notifyWait(others, fmt.Sprintf("next in line: %s waits for its other cards", w.engine))
 			w.gang.poke()
 			return
 		}
@@ -1313,12 +1314,19 @@ func (b *Broker) schedule(now time.Time) {
 			b.grant(w, now)
 			continue
 		}
-		if !ok {
-			b.tightenDraining(w)
+		b.tightenDraining(w)
+		if w.aged && len(victims) == 0 {
+			// An aged batch waiter can reach a head no drain helps: a
+			// foreground, hold, pinned or training holder blocks it, or
+			// nothing it drains would fit it. Aging changes the order
+			// only, so a waiter behind it that does fit still runs.
+			b.setWait(w, reason)
+			i++
+			continue
 		}
 		for _, v := range victims {
 			var maxWait time.Duration
-			if b.cfg.PreemptAfter > 0 && w.effectivePrio() > v.prio {
+			if b.cfg.PreemptAfter > 0 && w.prio > v.prio {
 				maxWait = b.cfg.PreemptAfter
 			}
 			b.drain(v, fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio), maxWait)
