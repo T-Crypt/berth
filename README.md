@@ -53,14 +53,16 @@ the whole card, and llama-swap itself runs under it: `berth wire llama-swap` add
 every model in your config in one pass, and `--update` rewrites its own flags on a later run
 while it keeps the ones you added by hand.
 
-| llama-swap | Berth |
+What Berth adds on top of llama-swap:
+
+| Berth adds | What it means for you |
 | --- | --- |
-| Swaps the models it starts from its own config | Leases the whole card for every program, not only its own children |
-| Frees a model when its process exits | Grants the next lease only after the driver shows the memory free |
-| Leaves other GPU processes to `nvidia-smi` | Reports stowaways with their PID and the memory they hold without a lease |
-| Swaps on a request boundary it controls | Hands off ComfyUI at a job boundary, and covers games and desktop apps through holds and claims |
-| Ranks only its own models | Ranks priorities across engine types |
-| Starts its models again after a restart | Re-attaches running engines after a daemon restart |
+| A lease over the whole card | ComfyUI, Ollama, vLLM, games and llama-swap's models take turns on one card |
+| A grant only after the driver shows memory free | The next model never loads onto memory a dying process still holds |
+| Stowaway reports | A process holding VRAM without a lease shows up with its PID and size |
+| ComfyUI job boundaries, holds and claims | An image job finishes before the handoff; a game or a call takes the card while it runs |
+| Priorities across engine types | A foreground chat drains a batch job; a batch job waits |
+| Re-attach after a daemon restart | Restarting berthd leaves running engines up and leased |
 
 ## What Berth does
 
