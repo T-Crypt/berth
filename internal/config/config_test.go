@@ -611,6 +611,36 @@ resume_url = "http://127.0.0.1:9000/reload"
 	}
 }
 
+func TestEngineFrontValidated(t *testing.T) {
+	base := "[[engine]]\nname = \"ninfer\"\ntype = \"llamacpp\"\nurl = \"http://127.0.0.1:8080\"\nserves = [\"ninfer\"]\n"
+	c, err := Load(write(t, base+"park = \"checkpoint\"\nfront = \"127.0.0.1:20000\"\nstart = [\"engine\", \"--port\", \"{{BERTH_PORT}}\"]\n"))
+	if err != nil {
+		t.Fatalf("a valid front was refused: %v", err)
+	}
+	if c.Engine[0].Front != "127.0.0.1:20000" {
+		t.Fatalf("front = %q", c.Engine[0].Front)
+	}
+	// The entry is read at the front, where the run serves it.
+	if c.Engine[0].URL != "http://127.0.0.1:20000" {
+		t.Fatalf("url = %q, want the front", c.Engine[0].URL)
+	}
+	for _, bad := range []struct {
+		name, body, want string
+	}{
+		{"no checkpoint", base + "front = \"127.0.0.1:20000\"\nstart = [\"engine\", \"{{BERTH_PORT}}\"]\n", `front is for park = "checkpoint"`},
+		{"no front", "[[engine]]\nname = \"n\"\ntype = \"llamacpp\"\nurl = \"http://127.0.0.1:8080\"\npark = \"checkpoint\"\nstart = [\"engine\", \"{{BERTH_PORT}}\"]\n", "needs front"},
+		{"lan address", base + "park = \"checkpoint\"\nfront = \"0.0.0.0:20000\"\nstart = [\"engine\", \"{{BERTH_PORT}}\"]\n", "not a loopback address"},
+		{"no port", base + "park = \"checkpoint\"\nfront = \"127.0.0.1\"\nstart = [\"engine\", \"{{BERTH_PORT}}\"]\n", "missing port in address"},
+		{"no placeholder", base + "park = \"checkpoint\"\nfront = \"127.0.0.1:20000\"\nstart = [\"engine\", \"--port\", \"8080\"]\n", "front needs {{BERTH_PORT}} in start"},
+		{"comfyui", "[[engine]]\nname = \"comfy\"\ntype = \"comfyui\"\nurl = \"http://127.0.0.1:8188\"\npark = \"checkpoint\"\nfront = \"127.0.0.1:20000\"\nstart = [\"comfy\", \"--port\", \"{{BERTH_PORT}}\"]\n", "front is not supported for a comfyui engine"},
+	} {
+		_, err := Load(write(t, bad.body))
+		if err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("%s: error lacks %q: %v", bad.name, bad.want, err)
+		}
+	}
+}
+
 func TestParkURLsSetButParkOffWarn(t *testing.T) {
 	c, warns, err := Check(write(t, `
 [[engine]]
@@ -930,12 +960,16 @@ func TestNotifyKeys(t *testing.T) {
 	}
 }
 
-// park = "checkpoint" belongs on a berth run line, where --front names the
-// engine's door; an entry would hand one front address to every run.
-func TestParkCheckpointIsARunFlag(t *testing.T) {
-	_, err := Load(write(t, "[[engine]]\nname = \"llama-swap\"\ntype = \"llama-swap\"\nurl = \"http://127.0.0.1:9090\"\npark = \"checkpoint\"\n"))
-	if err == nil || !strings.Contains(err.Error(), `park = "checkpoint" goes on the engine's berth run line with --front`) {
+// park = "checkpoint" needs front, the door its run serves on. An entry
+// without one would let the engine sleep where no request can reach it.
+func TestParkCheckpointNeedsFront(t *testing.T) {
+	const head = "[[engine]]\nname = \"llama-swap\"\ntype = \"llama-swap\"\nurl = \"http://127.0.0.1:9090\"\n"
+	_, err := Load(write(t, head+"park = \"checkpoint\"\n"))
+	if err == nil || !strings.Contains(err.Error(), "park = \"checkpoint\" needs front") {
 		t.Fatalf("load err = %v", err)
+	}
+	if _, err := Load(write(t, head+"serves = [\"m\"]\npark = \"checkpoint\"\nfront = \"127.0.0.1:20000\"\nstart = [\"llama-swap\", \"--port\", \"{{BERTH_PORT}}\"]\n")); err != nil {
+		t.Fatalf("a checkpoint with a front was refused: %v", err)
 	}
 }
 

@@ -158,6 +158,13 @@ type Engine struct {
 	// the built-in adapter for its side.
 	ParkURL   string `toml:"park_url,omitempty" json:"park_url,omitempty" yaml:"park_url,omitempty"`
 	ResumeURL string `toml:"resume_url,omitempty" json:"resume_url,omitempty" yaml:"resume_url,omitempty"`
+	// Front is the loopback address the engine's requests come to, as berth
+	// run --front: the door that holds a request while a checkpointed engine
+	// sleeps in RAM. It needs park = "checkpoint", and start must carry
+	// PortPlaceholder where the engine's own port goes. The entry's URL is
+	// read as this address, since that is where the engine serves while the
+	// run owns it.
+	Front string `toml:"front,omitempty" json:"front,omitempty" yaml:"front,omitempty"`
 	// Lend "hook" lets Berth ask the engine to give part of its memory on
 	// a card back while it keeps serving, and take it back later. LendURL
 	// is the base of the Berth lend protocol (contrib/LEND-PROTOCOL.md); a
@@ -737,9 +744,10 @@ func (c *Config) Validate() error {
 		case "", "off", "hook":
 		case "checkpoint":
 			// A checkpointed engine needs a front that holds its requests
-			// (docs/design.md, rule 3), and a front is one run's own
-			// address: only the berth run line can name it.
-			errs = append(errs, fmt.Errorf("%s: park = \"checkpoint\" goes on the engine's berth run line with --front, which names its door", where))
+			// (docs/design.md, rule 3).
+			if e.Front == "" {
+				errs = append(errs, fmt.Errorf("%s: park = \"checkpoint\" needs front, the loopback address its requests come to", where))
+			}
 		default:
 			errs = append(errs, fmt.Errorf("%s: park %q is not off or hook", where, e.Park))
 		}
@@ -756,6 +764,20 @@ func (c *Config) Validate() error {
 		}
 		if e.Park == "hook" && !slices.Contains(park.BuiltInKinds(), e.Type) && (e.ParkURL == "") != (e.ResumeURL == "") {
 			errs = append(errs, fmt.Errorf("%s: park = \"hook\" for a %s engine needs both park_url and resume_url, or neither: with neither, Berth tries the Berth park protocol", where, e.Type))
+		}
+		if e.Front != "" {
+			if e.Type == "comfyui" {
+				errs = append(errs, fmt.Errorf("%s: front is not supported for a comfyui engine: its /ws stays open for the browser session, so a drain never closes the door, and /system_stats and /object_info are reads that cannot wake a parked engine", where))
+			}
+			if e.Park != "checkpoint" {
+				errs = append(errs, fmt.Errorf("%s: front is for park = \"checkpoint\"", where))
+			}
+			if err := Loopback(e.Front); err != nil {
+				errs = append(errs, fmt.Errorf("%s: front: %w", where, err))
+			}
+			if !slices.ContainsFunc(e.Start, func(a string) bool { return strings.Contains(a, PortPlaceholder) }) {
+				errs = append(errs, fmt.Errorf("%s: front needs %s in start, where the engine's port goes", where, PortPlaceholder))
+			}
 		}
 		switch e.Lend {
 		case "", "off":

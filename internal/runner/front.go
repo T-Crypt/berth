@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/T-Crypt/berth/internal/checkpoint"
+	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/front"
 	"github.com/T-Crypt/berth/internal/park"
 	"github.com/T-Crypt/berth/internal/proto"
@@ -30,8 +31,9 @@ import (
 )
 
 // PortPlaceholder is where an engine behind a front takes the port the run
-// picks for it: `--port {{BERTH_PORT}}` in the engine's command.
-const PortPlaceholder = "{{BERTH_PORT}}"
+// picks for it: `--port {{BERTH_PORT}}` in the engine's command. It is the
+// same constant the config check holds start to.
+const PortPlaceholder = config.PortPlaceholder
 
 // openFront listens on o.Front and points the engine at a free loopback
 // port, written into its command at PortPlaceholder. It returns the

@@ -6,6 +6,14 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- `front = "127.0.0.1:PORT"` on a `[[engine]]` entry gives an engine the gateway starts the same
+  door `berth run --front` gives a llama-swap model. With `park = "checkpoint"` and
+  `{{BERTH_PORT}}` in `start`, a request to the front waits on Berth while the engine sleeps, and
+  the gateway resumes the parked lease before it forwards. `front` is refused on a `type =
+  "comfyui"` entry.
+
 ### Fixed
 
 - A drain no longer writes KV snapshots to disk before it parks. A park keeps the engine's KV in RAM, so the

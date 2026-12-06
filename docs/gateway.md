@@ -777,6 +777,29 @@ pressure  = 10         # PSI "some avg10" that stops one parked copy (default 10
     ninfer-serve --host 127.0.0.1 --port {{BERTH_PORT}} ...
   ```
 
+  An engine the gateway starts gets the same door from its entry:
+
+  ```toml
+  [[engine]]
+  name    = "NInfer-27B"
+  type    = "llamacpp"
+  url     = "http://127.0.0.1:20000"   # read as the front
+  serves  = ["NInfer-27B"]
+  park    = "checkpoint"
+  front   = "127.0.0.1:20000"
+  start   = ["ninfer-serve", "--host", "127.0.0.1", "--port", "{{BERTH_PORT}}"]
+  ```
+
+  `front` must be a loopback host:port, it needs `park = "checkpoint"`, and
+  `start` must carry `{{BERTH_PORT}}` where the engine's port goes. The
+  gateway proxies to the front and resumes a parked lease before it
+  forwards. Its engine reader and probes also read the front, so a `url`
+  that differs is replaced by `http://front`. `berth run --front` still wins
+  over the entry. `front` is refused on a `type = "comfyui"` entry: its
+  `/ws` stays open for the browser session, so a drain never closes the
+  door, and its `/system_stats` and `/object_info` reads do not wake a
+  parked engine.
+
   On an RTX 4090 the restore of a 23.1 GB NInfer takes 3.3 s, where a reload
   takes 14 s; for a llama-server that loads from the page cache in 5 s the
   gain is small. llama-swap still stops an idle model after its `ttl`, so set

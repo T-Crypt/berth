@@ -53,6 +53,22 @@ func TestRunArgvCarriesSlice(t *testing.T) {
 	}
 }
 
+// A gateway start of a checkpoint engine whose entry has front = passes the
+// address to berth run, so the engine listens behind its front. An entry
+// with no front gets no flag.
+func TestRunArgvCarriesFront(t *testing.T) {
+	e := config.Engine{Name: "maya", Park: "checkpoint", Front: "127.0.0.1:21000"}
+	args := runArgv(runner.OptionsFor(&e, runner.Over{}))
+	i := slices.Index(args, "--front")
+	if i < 0 || i+1 >= len(args) || args[i+1] != "127.0.0.1:21000" {
+		t.Fatalf("lost the front: %q", args)
+	}
+	bare := runArgv(runner.OptionsFor(&config.Engine{Name: "plain", Park: "checkpoint"}, runner.Over{}))
+	if slices.Contains(bare, "--front") {
+		t.Fatalf("an entry with no front gained one: %q", bare)
+	}
+}
+
 // A gateway start of an entry split across cards hands berth run its size
 // on each card, in gpu's order.
 func TestRunArgvCarriesEachCardsSize(t *testing.T) {

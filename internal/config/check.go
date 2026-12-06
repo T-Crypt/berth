@@ -25,6 +25,11 @@ const (
 	DefaultClearPolls   = 3
 )
 
+// PortPlaceholder is where an engine behind a front takes the port the run
+// picks for it: start = ["engine", "--port", "{{BERTH_PORT}}"]. Runner
+// re-exports it as runner.PortPlaceholder.
+const PortPlaceholder = "{{BERTH_PORT}}"
+
 // Resolve returns c with every default of the file's schema materialised, so
 // no caller has to know which zero means "unset".
 func Resolve(c Config) Config {
@@ -53,6 +58,15 @@ func Resolve(c Config) Config {
 	}
 	if c.Park.TTL.Duration == 0 {
 		c.Park.TTL.Duration = DefaultParkTTL
+	}
+	// An engine behind a front is reached at the front, not at the port it
+	// held before a run: the run writes a fresh port into its command and
+	// the front listens where front names. Readers and the gateway both
+	// talk to that door.
+	for i := range c.Engine {
+		if c.Engine[i].Front != "" {
+			c.Engine[i].URL = "http://" + c.Engine[i].Front
+		}
 	}
 	return c
 }
