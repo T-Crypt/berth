@@ -14,6 +14,9 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A drain no longer writes KV snapshots to disk before it parks. A park keeps the engine's KV in RAM, so the
+  snapshot was wasted; it now runs only when the park is refused, fails, or is not offered. An evicted parked
+  engine still saves before it stops, unless it is checkpointed and cannot answer.
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer
   holds the card through the built-in gamescope claim. (#337)
 - A berthd that restarts now sees a live `berth run` or `berth train` engine, even when its wrapper
