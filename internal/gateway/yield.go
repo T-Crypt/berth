@@ -6,7 +6,6 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
@@ -34,8 +33,11 @@ func (g *Gateway) apiYield(w http.ResponseWriter, r *http.Request) {
 		Seconds float64 `json:"seconds"`
 		End     bool    `json:"end"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.Engine == "" {
+	body, ok := readLimitedBody(w, r, 1<<16, false)
+	if !ok {
+		return
+	}
+	if json.Unmarshal(body, &req) != nil || req.Engine == "" {
 		apiError(w, http.StatusBadRequest, `the body must be JSON like {"engine":"NAME","seconds":120} or {"engine":"NAME","end":true}`)
 		return
 	}
@@ -83,7 +85,7 @@ func (g *Gateway) apiYield(w http.ResponseWriter, r *http.Request) {
 	// says it holds the card again.
 	if m.Resume {
 		if err := g.waitForWake(r.Context(), e.Name, since); err != nil {
-			g.startFailed(w, e.Name, e.Name, err)
+			g.startFailed(w, e.Name, e.Name, err, false)
 			return
 		}
 	}

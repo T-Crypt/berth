@@ -70,6 +70,26 @@ func TestOptionsFor(t *testing.T) {
 	}
 }
 
+func TestOptionsForCheckpointFront(t *testing.T) {
+	e := &config.Engine{Name: "m", Type: "llama-swap", URL: "http://127.0.0.1:9090",
+		Park: "checkpoint", Front: "127.0.0.1:21000",
+		Start: []string{"engine", "--port", config.PortPlaceholder}}
+	o := OptionsFor(e, Over{Socket: "s"})
+	if !o.Checkpoint || o.Front != "127.0.0.1:21000" || o.ParkProbe != "/v1/models" {
+		t.Fatalf("checkpoint options = %+v", o)
+	}
+	// A set --front flag wins over the entry.
+	o = OptionsFor(e, Over{Socket: "s", Front: "127.0.0.1:22000"})
+	if o.Front != "127.0.0.1:22000" {
+		t.Fatalf("flag front = %q", o.Front)
+	}
+	// A front rides only a checkpoint park.
+	o = OptionsFor(&config.Engine{Name: "x"}, Over{Socket: "s", Front: "127.0.0.1:23000"})
+	if o.Front != "" || o.Checkpoint {
+		t.Fatalf("front without checkpoint = %+v", o)
+	}
+}
+
 // A run of a parked-capable engine holds the adapter in its options;
 // nothing in the entry may drop it.
 func TestParkAdapterForBuiltIn(t *testing.T) {

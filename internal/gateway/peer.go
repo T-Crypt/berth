@@ -98,6 +98,9 @@ func (g *Gateway) toPeer(w http.ResponseWriter, r *http.Request, p Peer, body []
 		g.log().Warn("peer request failed", "peer", p.Name, "err", err)
 		apiError(w, http.StatusBadGateway, "peer "+p.Name+" did not answer: "+err.Error())
 	}
+	// The peer gets its own key. The client's x-api-key holds this node's
+	// key and must not reach the peer.
+	r.Header.Del("x-api-key")
 	r.Header.Set("Authorization", "Bearer "+p.Key)
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))

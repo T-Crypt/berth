@@ -74,11 +74,14 @@ An engine entry declares what its engine can do, and the broker uses nothing it 
 |---|---|---|
 | `park` | `hook` (adapter or Berth protocol), `checkpoint` | how its memory moves to RAM and back |
 | `lend` | `hook` (Berth protocol) | it can give N MiB on a named card and take it back |
-| front | the gateway, the ComfyUI port, `berth run --front` | where its requests enter, so rule 3 holds |
+| front | the gateway, the ComfyUI port, `berth run --front`, an entry's `front` | where its requests enter, so rule 3 holds |
 
-`park = "checkpoint"` requires a front, or rule 3 would not hold. A front is one run's own address
-(llama-swap gives every model its own port), so `checkpoint` goes on a `berth run` line with `--front`,
-and Berth refuses it on an engine entry, where every model run would share it.
+`park = "checkpoint"` requires a front, or rule 3 would not hold. A front is one run's own address,
+so a llama-swap command names it with `berth run --front`, and an engine the gateway starts names it
+with `front` on its entry. Each entry is one engine, so its front belongs to that engine's run. Berth
+refuses `front` on a `type = "comfyui"` entry: ComfyUI's `/ws` stays open for the browser session, so
+a drain never closes the door, and `/system_stats` and `/object_info` are reads, which the front does
+not let wake a parked engine.
 
 ## Fronts
 

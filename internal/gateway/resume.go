@@ -25,10 +25,11 @@ import (
 // start runs as today.
 var errNotParked = errors.New("engine is not parked")
 
-// parks reports whether the engine's entry can park: park = "hook", or
-// the keep_comfyui_up alias for a ComfyUI with a drain URL.
+// parks reports whether the engine's entry can park: park = "hook", the
+// checkpoint park that moves the engine's memory into RAM behind its front,
+// or the keep_comfyui_up alias for a ComfyUI with a drain URL.
 func parks(e *config.Engine) bool {
-	return e.Park == "hook" || (e.KeepComfyUI && e.DrainComfyUI != "")
+	return e.Park == "hook" || e.Park == "checkpoint" || (e.KeepComfyUI && e.DrainComfyUI != "")
 }
 
 // resume puts a parked engine's lease back in the queue and waits for

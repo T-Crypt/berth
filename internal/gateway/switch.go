@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/T-Crypt/berth/internal/config"
@@ -56,8 +55,11 @@ func engineReq(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var req struct {
 		Engine string `json:"engine"`
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.Engine == "" {
+	body, ok := readLimitedBody(w, r, 1<<16, false)
+	if !ok {
+		return "", false
+	}
+	if json.Unmarshal(body, &req) != nil || req.Engine == "" {
 		apiError(w, http.StatusBadRequest, `the body must be JSON like {"engine":"NAME"}`)
 		return "", false
 	}

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/T-Crypt/berth/internal/broker"
+	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/proto"
 )
 
@@ -90,11 +91,14 @@ func TestCheckpointParkHoldsRequestsUntilTheRestore(t *testing.T) {
 	addr := freeFront(t)
 	log := &syncBuf{}
 	exited := make(chan int, 1)
+	// The run is built from an engine entry, as the gateway starts it: the
+	// entry's front is the door, and start takes the port the run picks.
+	e := &config.Engine{Name: "ninfer", Type: "llamacpp", URL: "http://" + addr,
+		Park: "checkpoint", Front: addr, NeedsMiB: config.MiBs{8 << 10},
+		DrainPost: swap.URL + "/api/models/unload/ninfer",
+		Start:     []string{os.Args[0], "--port", PortPlaceholder}}
 	go func() {
-		exited <- Run(Options{Socket: sock, Engine: "ninfer", Priority: "interactive", Needs: []uint64{8 << 30},
-			DrainPost: swap.URL + "/api/models/unload/ninfer",
-			Front:     addr, Checkpoint: true, ParkProbe: "/v1/models", Grace: 2 * time.Second,
-			Argv: []string{os.Args[0], "--port", PortPlaceholder}, Stderr: log})
+		exited <- Run(OptionsFor(e, Over{Socket: sock, Grace: 2 * time.Second, Stderr: log}))
 	}()
 	pid := attachAndMeasure(t, b, card)
 	stopAtEnd(t, pid, exited)

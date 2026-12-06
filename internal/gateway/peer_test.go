@@ -114,3 +114,36 @@ func TestAPeerThatIsDownListsNothing(t *testing.T) {
 		t.Fatalf("status %d, want 404", resp.StatusCode)
 	}
 }
+
+// A client that sends this node's key in x-api-key must not hand it to a
+// peer: the peer gets its own key in Authorization and no x-api-key.
+func TestAPeerNeverSeesTheClientsXAPIKey(t *testing.T) {
+	var gotAuth, gotX string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"data":[{"id":"llama3"}]}`)
+			return
+		}
+		gotAuth, gotX = r.Header.Get("Authorization"), r.Header.Get("x-api-key")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer peer.Close()
+	sock, _ := daemon(t)
+	g := &Gateway{Socket: sock, Key: testKey, Peers: []Peer{{Name: "galaxy", URL: peer.URL, Key: peerKey}}}
+	gw := httptest.NewServer(g.Handler())
+	defer gw.Close()
+
+	req, _ := http.NewRequest("POST", gw.URL+"/v1/messages", strings.NewReader(`{"model":"llama3"}`))
+	req.Header.Set("x-api-key", testKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if gotX != "" || gotAuth != "Bearer "+peerKey {
+		t.Fatalf("peer saw x-api-key %q and Authorization %q", gotX, gotAuth)
+	}
+}

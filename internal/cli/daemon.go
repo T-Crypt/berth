@@ -292,6 +292,10 @@ func runDaemon(c *Context) int {
 	var lastAlerts atomic.Pointer[proto.Alerts]
 	lastAlerts.Store(ev.Snapshot())
 	go samplerLoop(ctx, rec, hr, n, watcher, ev, &lastHost, &lastAlerts)
+	// One model answering most requests with a 5xx is a model failure, not
+	// a busy card: raise one alert per model on the crossing and clear it
+	// when the model recovers.
+	go modelHealthLoop(ctx, watcher, first.Note)
 	x := server.Extras{Engines: watcher.Snapshot, Host: lastHost.Load, History: rec.Get,
 		Insights: func() *proto.Insights { return watcher.Insights(time.Now()) },
 		Requests: watcher.Requests, Alerts: lastAlerts.Load, Finished: watcher.Finished,
