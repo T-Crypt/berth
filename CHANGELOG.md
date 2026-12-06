@@ -8,6 +8,12 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Added
 
+- The gateway proxies the Anthropic messages and Responses APIs unchanged: `POST /v1/messages`,
+  `POST /v1/messages/count_tokens` and `POST /v1/responses`, plus their `/cards/{card}` forms. It also
+  accepts the node key in `x-api-key` as it does a bearer token, so Claude Code needs no translation,
+  and deletes that header before proxying.
+- `GET /system_stats` and `GET /object_info` (and `/object_info/CLASS`) proxy to ComfyUI on the
+  gateway's keyed port, as `/queue` does.
 - `settle = "5s"` on a `[[claim]]` hold makes the process last that long before the hold drains
   anyone. A screenshot script or a launcher probe that runs for a few seconds no longer takes the
   card from its holder. (#337)

@@ -215,9 +215,10 @@ func (g *Gateway) log() *slog.Logger {
 	return slog.Default()
 }
 
-// Handler serves the OpenAI-compatible surface plus the ComfyUI
-// passthrough: /prompt queues a workflow (starting ComfyUI under a lease
-// when it is down), while /ws /queue /history /view /upload proxy to a
+// Handler serves the OpenAI-compatible surface, the Anthropic and Responses
+// APIs, plus the ComfyUI passthrough: /prompt queues a workflow (starting
+// ComfyUI under a lease when it is down), while /ws /queue /history /view
+// /upload and the read-only /system_stats and /object_info proxy to a
 // running ComfyUI.
 func (g *Gateway) Handler() http.Handler {
 	g.adoptOnce.Do(g.adopt)
@@ -238,13 +239,19 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/berth/schedule", g.scheduleBook)
 	mux.HandleFunc("PATCH /v1/berth/schedule/{id}", g.scheduleMove)
 	mux.HandleFunc("DELETE /v1/berth/schedule/{id}", g.scheduleCancel)
-	for _, p := range []string{"/v1/chat/completions", "/v1/completions", "/v1/embeddings"} {
+	// Every route here names its model in the body, so the request goes
+	// to the engine unchanged: the engine answers, or answers its own 404.
+	for _, p := range []string{"/v1/chat/completions", "/v1/completions", "/v1/embeddings",
+		"/v1/messages", "/v1/messages/count_tokens", "/v1/responses"} {
 		mux.HandleFunc("POST "+p, g.forward)
 		mux.HandleFunc("POST /cards/{card}"+p, g.onCard(g.forward))
 	}
 	mux.HandleFunc("POST /prompt", func(w http.ResponseWriter, r *http.Request) { g.comfyPrompt(w, r, false) })
 	mux.HandleFunc("/ws", g.comfyProxy)
 	mux.HandleFunc("/queue", g.comfyProxy)
+	mux.HandleFunc("GET /system_stats", g.comfyProxy)
+	mux.HandleFunc("GET /object_info", g.comfyProxy)
+	mux.HandleFunc("GET /object_info/", g.comfyProxy)
 	mux.HandleFunc("/history/", g.comfyProxy)
 	mux.HandleFunc("/view", g.comfyProxy)
 	mux.HandleFunc("/upload/", g.comfyProxy)
@@ -260,9 +267,9 @@ func (g *Gateway) guard(next http.Handler) http.Handler {
 			apiError(w, http.StatusForbidden, "call the gateway at 127.0.0.1 or localhost")
 		case r.Header.Get("Origin") != "":
 			apiError(w, http.StatusForbidden, "the gateway does not answer browser pages")
-		case !apikey.Bearer(r.Header.Get("Authorization"), g.Key):
+		case !apikey.Bearer(r.Header.Get("Authorization"), g.Key) && !apikey.XAPIKey(r.Header.Get("x-api-key"), g.Key):
 			w.Header().Set("WWW-Authenticate", `Bearer realm="berth"`)
-			apiError(w, http.StatusUnauthorized, "send the node's API key as a bearer token (`berth key` prints it)")
+			apiError(w, http.StatusUnauthorized, "send the node's API key as a bearer token or in x-api-key (`berth key` prints it)")
 		default:
 			next.ServeHTTP(w, r)
 		}
@@ -323,10 +330,12 @@ func (g *Gateway) engineEntry(t target) *config.Engine {
 // carries: the engine's own key when it has one, none otherwise. The
 // client's node key is a credential for this gateway and goes no
 // further: the engine, its logs and any proxy in front of it would see
-// it. A credential that will not resolve sends nothing and logs one
-// WARN line naming the engine and the error, never the key.
+// it. That holds for x-api-key too, which an Anthropic client sends in
+// place of the bearer. A credential that will not resolve sends nothing
+// and logs one WARN line naming the engine and the error, never the key.
 func (g *Gateway) engineAuth(entry *config.Engine, r *http.Request) {
 	r.Header.Del("Authorization")
+	r.Header.Del("x-api-key")
 	if entry == nil {
 		return
 	}

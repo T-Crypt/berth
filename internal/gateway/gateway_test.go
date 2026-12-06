@@ -440,6 +440,8 @@ func TestGuard(t *testing.T) {
 	}{
 		{"no key", nil, "", http.StatusUnauthorized},
 		{"wrong key", map[string]string{"Authorization": "Bearer nope"}, "", http.StatusUnauthorized},
+		{"wrong x-api-key", map[string]string{"x-api-key": "nope"}, "", http.StatusUnauthorized},
+		{"empty x-api-key", map[string]string{"x-api-key": ""}, "", http.StatusUnauthorized},
 		{"key as basic", map[string]string{"Authorization": "Basic " + testKey}, "", http.StatusUnauthorized},
 		{"browser page", map[string]string{"Authorization": "Bearer " + testKey, "Origin": "https://evil.example"}, "", http.StatusForbidden},
 		{"rebinding host", map[string]string{"Authorization": "Bearer " + testKey}, "evil.example:9799", http.StatusForbidden},
@@ -473,6 +475,17 @@ func TestGuard(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("with the key: status %d", resp.StatusCode)
+	}
+	// An Anthropic client sends the key in x-api-key instead of the bearer.
+	req, _ := http.NewRequest("GET", gw.URL+"/v1/models", nil)
+	req.Header.Set("x-api-key", testKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("with x-api-key: status %d", resp.StatusCode)
 	}
 }
 
@@ -760,6 +773,12 @@ func comfyMux() http.Handler {
 	mux.HandleFunc("/system_stats", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"system":{"os":"stats-marker"}}`)
 	})
+	mux.HandleFunc("/object_info", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"KSampler":{"marker":"node-info-marker"}}`)
+	})
+	mux.HandleFunc("/object_info/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{%q:{"marker":"one-node-marker"}}`, strings.TrimPrefix(r.URL.Path, "/object_info/"))
+	})
 	mux.HandleFunc("/history/", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"gw-test-1":{"marker":"history-marker"}}`)
 	})
@@ -928,6 +947,9 @@ func TestComfyPassthroughWhenUp(t *testing.T) {
 	cases := []struct{ method, path, body, want string }{
 		{"POST", "/prompt", `{"prompt":{"3":{"class_type":"KSampler"}}}`, `"prompt_id":"gw-test-1"`},
 		{"GET", "/queue", "", `"queue_pending":[]`},
+		{"GET", "/system_stats", "", "stats-marker"},
+		{"GET", "/object_info", "", "node-info-marker"},
+		{"GET", "/object_info/KSampler", "", "one-node-marker"},
 		{"GET", "/history/gw-test-1", "", "history-marker"},
 		{"GET", "/view?filename=out.png", "", "view-marker-bytes"},
 		{"POST", "/upload/image", "bytes", `"name":"up.png"`},
