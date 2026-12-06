@@ -14,7 +14,7 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
-- The gateway answers 413 for a request body over 64 MiB instead of cutting it and reporting a
+- The gateway answers 413 for a request body over 256 MiB instead of cutting it and reporting a
   missing model. A body that is not valid JSON now gets its own message, apart from a body with no
   model. (#360)
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer

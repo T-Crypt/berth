@@ -194,7 +194,7 @@ type stepReply struct {
 // likely to take, what the total is a lower bound on, which engine to
 // prefetch at each step, and which engines to keep parked.
 func (g *Gateway) plan(w http.ResponseWriter, r *http.Request) {
-	body, ok := readLimitedBody(w, r, 1<<20, "1 MiB")
+	body, ok := readLimitedBody(w, r, 1<<20)
 	if !ok {
 		return
 	}

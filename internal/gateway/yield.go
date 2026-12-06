@@ -33,7 +33,7 @@ func (g *Gateway) apiYield(w http.ResponseWriter, r *http.Request) {
 		Seconds float64 `json:"seconds"`
 		End     bool    `json:"end"`
 	}
-	body, ok := readLimitedBody(w, r, 1<<16, "64 KiB")
+	body, ok := readLimitedBody(w, r, 1<<16)
 	if !ok {
 		return
 	}

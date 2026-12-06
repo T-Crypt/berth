@@ -649,20 +649,19 @@ func causeLine(output string) string {
 	return pick
 }
 
-// maxRequestBody is the largest model request body the gateway reads: 64 MiB
+// maxRequestBody is the largest model request body the gateway reads: 256 MiB
 // of prompt text and images. A body past it is refused with 413 rather than
 // cut, which used to parse as a JSON failure and answer "the request needs a
 // model".
-const maxRequestBody = 64 << 20
+const maxRequestBody = 256 << 20
 
 // readLimitedBody reads r.Body up to limit bytes. It answers 413 itself when
 // the body is larger, from the Content-Length before reading anything or from
-// the bytes read when a stream omits its length. size names the same limit for
-// the message, e.g. "64 MiB".
-func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, size string) ([]byte, bool) {
+// the bytes read when a stream omits its length. The message names the limit.
+func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	tooLarge := func() {
 		apiErrorCode(w, http.StatusRequestEntityTooLarge, "body_too_large",
-			fmt.Sprintf("the request body is larger than the %s limit", size))
+			fmt.Sprintf("the request body is larger than the %s limit", bodyLimitName(limit)))
 	}
 	if r.ContentLength > limit {
 		tooLarge()
@@ -680,12 +679,22 @@ func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, size s
 	return body, true
 }
 
+// bodyLimitName is a body limit for an error message: whole MiB when the
+// limit is whole MiB, else whole KiB. It reads the limit itself, so a changed
+// constant cannot leave the message behind.
+func bodyLimitName(limit int64) string {
+	if limit >= 1<<20 && limit%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", limit>>20)
+	}
+	return fmt.Sprintf("%d KiB", limit>>10)
+}
+
 // forward reads the model from the body, makes sure its engine is up (under
 // a lease), then proxies the request unchanged. A streaming request whose
 // engine is down gets the SSE preamble first, so the wait for the cold
 // start carries keep-alive comments and holds clients with idle timeouts.
 func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
-	body, ok := readLimitedBody(w, r, maxRequestBody, "64 MiB")
+	body, ok := readLimitedBody(w, r, maxRequestBody)
 	if !ok {
 		return
 	}

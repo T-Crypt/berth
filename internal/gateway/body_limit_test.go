@@ -4,8 +4,8 @@
 package gateway
 
 import (
-	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,29 +35,47 @@ type errorReader struct{}
 
 func (errorReader) Read([]byte) (int, error) { return 0, errors.New("body must not be read") }
 
-// A 70 MiB body with no Content-Length is refused with 413 after the limit
-// plus one byte is read, not cut and parsed as a missing model.
+// fillReader makes n bytes without holding them: a large body whose length
+// httptest cannot see, as a chunked upload arrives.
+type fillReader struct{ n int64 }
+
+func (f *fillReader) Read(p []byte) (int, error) {
+	if f.n <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > f.n {
+		p = p[:f.n]
+	}
+	for i := range p {
+		p[i] = 'a'
+	}
+	f.n -= int64(len(p))
+	return len(p), nil
+}
+
+// A body past the limit with no Content-Length is refused with 413 after the
+// limit plus one byte is read, not cut and parsed as a missing model.
 func TestForwardRefusesOversizedBody(t *testing.T) {
-	big := bytes.Repeat([]byte("a"), 70<<20)
 	// io.LimitReader hides the length from httptest.NewRequest, so the
 	// request arrives without a Content-Length, as a chunked upload does.
-	rec := forwardServe(t, io.LimitReader(bytes.NewReader(big), int64(len(big))), -1)
+	r := io.LimitReader(&fillReader{n: maxRequestBody + 1}, maxRequestBody+1)
+	rec := forwardServe(t, r, -1)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413; body %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "64 MiB") {
-		t.Errorf("message does not name the limit: %s", rec.Body.String())
+	if want := fmt.Sprintf("%d MiB", maxRequestBody>>20); !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("message does not name the %s limit: %s", want, rec.Body.String())
 	}
 }
 
 // A Content-Length past the limit is refused before the body is read.
 func TestForwardRefusesOversizedContentLength(t *testing.T) {
-	rec := forwardServe(t, errorReader{}, int64(maxRequestBody)+1)
+	rec := forwardServe(t, errorReader{}, maxRequestBody+1)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413; body %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "64 MiB") {
-		t.Errorf("message does not name the limit: %s", rec.Body.String())
+	if want := fmt.Sprintf("%d MiB", maxRequestBody>>20); !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("message does not name the %s limit: %s", want, rec.Body.String())
 	}
 }
 
