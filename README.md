@@ -176,7 +176,10 @@ line goes away.
   a request would run now and what the start costs, and `berth contract ENGINE` prints an engine's VRAM, RAM, turn
   and switch times, each marked declared, measured or unknown. The event log is kept on disk across restarts.
 - **Alerts** to the desktop or a webhook, `/metrics` for Prometheus, and `berth export` for
-  CSV or JSON.
+  CSV or JSON. Berth also watches the request log: when one model answers more than half of
+  its requests with a 5xx over 10 minutes, with at least 20 requests in that window, it
+  raises one `alert.raised` event and one desktop notification for that model. It clears the
+  alert when the model drops back below the threshold.
 
 **Built for agents and scripts**
 - **`berth skill install`** teaches Claude Code, Codex, OpenCode, Hermes Agent and other agents to ask Berth
