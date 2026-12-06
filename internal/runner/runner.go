@@ -302,13 +302,6 @@ func Run(o Options) int {
 	}
 	defer runs.Remove(dir, cmd.Process.Pid)
 
-	if conn != nil {
-		_ = conn.Send(proto.Msg{Op: proto.OpAttach, PID: cmd.Process.Pid})
-	}
-	if o.Checkpoint {
-		o.Park = checkpointPark(o, cmd.Process.Pid, say)
-	}
-
 	done := make(chan struct{})
 
 	var cid containerRef
@@ -320,7 +313,19 @@ func Run(o Options) int {
 	if conn != nil {
 		line.startTurn()
 	}
-	go forwardSignals(cmd, done, func() bool { return o.Checkpoint && line.isParked() }, line.askStop)
+	// A stop signal is forwarded from the moment the engine runs, and the
+	// attach that makes the lease stoppable goes out only once the handler
+	// is installed: a stop can never reach an attached lease the wrapper
+	// does not yet answer.
+	signalsReady := make(chan struct{})
+	go forwardSignals(cmd, done, func() bool { return o.Checkpoint && line.isParked() }, line.askStop, signalsReady)
+	<-signalsReady
+	if conn != nil {
+		_ = conn.Send(proto.Msg{Op: proto.OpAttach, PID: cmd.Process.Pid})
+	}
+	if o.Checkpoint {
+		o.Park = checkpointPark(o, cmd.Process.Pid, say)
+	}
 
 	// A container engine resolves its containers to their full IDs and names
 	// them on the lease, so the broker attributes the engine's GPU processes
@@ -840,10 +845,13 @@ func ExitCode(cmd *exec.Cmd, err error) int { return exitCode(cmd, err) }
 // instead: its CUDA calls block until a restore, so its own shutdown never
 // finishes, and the supervisor kills this wrapper before a grace would end.
 // asked records each one as a stop on purpose.
-func forwardSignals(cmd *exec.Cmd, done <-chan struct{}, locked func() bool, asked func()) {
+func forwardSignals(cmd *exec.Cmd, done <-chan struct{}, locked func() bool, asked func(), ready chan<- struct{}) {
 	ch := make(chan os.Signal, 4)
 	signal.Notify(ch, stopSignals...)
 	defer signal.Stop(ch)
+	if ready != nil {
+		close(ready)
+	}
 	for {
 		select {
 		case <-done:

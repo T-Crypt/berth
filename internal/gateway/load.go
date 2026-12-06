@@ -28,7 +28,7 @@ func (g *Gateway) apiLoad(w http.ResponseWriter, r *http.Request) {
 		Engine string `json:"engine"`
 		Model  string `json:"model"`
 	}
-	body, ok := readLimitedBody(w, r, 1<<16)
+	body, ok := readLimitedBody(w, r, 1<<16, false)
 	if !ok {
 		return
 	}

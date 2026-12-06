@@ -136,9 +136,17 @@ What Berth adds on top of llama-swap:
 - **`berth gateway`**: one OpenAI-compatible port. Name a model and Berth starts its engine,
   unloads whatever holds the card, waits for the load and streams the answer.
 - It proxies ComfyUI's workflow API too, so an image request queues behind the same lease.
+- **OpenAI, Anthropic and Responses clients.** `/v1/chat/completions`, `/v1/completions`,
+  `/v1/embeddings`, `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses` reach the engine
+  unchanged. The node key is accepted as a bearer token or in `x-api-key`, so Claude Code needs no
+  translation:
+
+  ```sh
+  ANTHROPIC_BASE_URL=http://127.0.0.1:9799 ANTHROPIC_API_KEY=$(berth key) claude
+  ```
 - **Wake pages** (`--gui-listen`): a bookmark to a stopped engine's web UI shows who holds the
   card and a Launch button, says what the start waits for, and opens the UI once it answers.
-- Bearer key on every API route, loopback only, browser origins refused.
+- Node key on every API route (bearer or `x-api-key`), loopback only, browser origins refused.
 
 **Models**
 - **`berth pull hf:org/repo:Q4_K_M`** downloads from Hugging Face, resumes where it stopped,

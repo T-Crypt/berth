@@ -99,7 +99,7 @@ func (g *Gateway) saveBook() {
 // deferPrompt keeps the workflow and answers the way ComfyUI does, with
 // the berth job id as the prompt_id and the reason in X-Berth-Deferred.
 func (g *Gateway) deferPrompt(w http.ResponseWriter, r *http.Request, e *config.Engine, why string) {
-	body, ok := readLimitedBody(w, r, maxRequestBody)
+	body, ok := readLimitedBody(w, r, maxRequestBody, false)
 	if !ok {
 		return
 	}

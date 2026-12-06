@@ -94,3 +94,13 @@ func Bearer(header, key string) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(tok)), []byte(key)) == 1
 }
+
+// XAPIKey reports whether an Anthropic-style x-api-key header carries key.
+// The header is the key alone, with no scheme, so the value is compared
+// whole, in constant time as Bearer does.
+func XAPIKey(header, key string) bool {
+	if key == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(header)), []byte(key)) == 1
+}

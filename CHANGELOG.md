@@ -21,6 +21,12 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Added
 
+- The gateway proxies the Anthropic messages and Responses APIs unchanged: `POST /v1/messages`,
+  `POST /v1/messages/count_tokens` and `POST /v1/responses`, plus their `/cards/{card}` forms. It also
+  accepts the node key in `x-api-key` as it does a bearer token, so Claude Code needs no translation,
+  and deletes that header before proxying.
+- `GET /system_stats` and `GET /object_info` (and `/object_info/CLASS`) proxy to ComfyUI on the
+  gateway's keyed port, as `/queue` does.
 - The gateway refuses a request whose prompt cannot fit a live engine's reported context window.
   When the prompt text is longer in bytes than the window, it asks the engine to count the prompt
   with `POST /tokenize`, and answers 400 with code `context_exceeded`, naming the counted tokens
@@ -35,6 +41,9 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- On the Anthropic messages routes, a start failure and the other gateway errors use the Anthropic
+  error shape, as a JSON body and as a stream error event, so an Anthropic client reads them. The
+  OpenAI routes keep their shape, and the berth reason code stays in the message.
 - The gateway answers 413 for a request body over 256 MiB instead of cutting it and reporting a
   missing model. A body that is not valid JSON now gets its own message, apart from a body with no
   model. (#360)

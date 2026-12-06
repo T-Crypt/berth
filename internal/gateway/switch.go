@@ -55,7 +55,7 @@ func engineReq(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var req struct {
 		Engine string `json:"engine"`
 	}
-	body, ok := readLimitedBody(w, r, 1<<16)
+	body, ok := readLimitedBody(w, r, 1<<16, false)
 	if !ok {
 		return "", false
 	}
