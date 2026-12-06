@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and discussion
+    url: https://github.com/T-Crypt/berth/discussions
+    about: Ask how to install, configure or run Berth.
+  - name: Documentation
+    url: https://t-crypt.github.io/berth/
+    about: Install, engines, gateway, harbor and the rest of the docs.
+  - name: Report a security vulnerability
+    url: https://github.com/T-Crypt/berth/security/advisories/new
+    about: Report privately. Do not open a public issue for a vulnerability.

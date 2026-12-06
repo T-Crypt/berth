@@ -6,6 +6,13 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Documentation
+
+- The README compares Berth with llama-swap in a short table: the whole card, the driver check,
+  stowaway reports, ComfyUI, holds and claims, priorities and re-attach.
+
+## [v0.6.2] - 2026-12-05
+
 ### Added
 
 - The gateway refuses a request whose prompt cannot fit a live engine's reported context window.
