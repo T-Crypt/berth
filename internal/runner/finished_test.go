@@ -96,7 +96,13 @@ func TestACleanExitDoesNotLatchTheEngine(t *testing.T) {
 					Argv: c.argv, Stderr: io.Discard})
 			}()
 			if c.stop != nil {
-				waitFor(t, "the lease granted", func() bool { return len(b.Status().Leases) == 1 })
+				// Both stop paths address an attached lease: b.Stop skips
+				// one with no PID, and a stop signal is forwarded only once
+				// the wrapper installed its handler, before it attaches.
+				waitFor(t, "the engine attached", func() bool {
+					st := b.Status()
+					return len(st.Leases) == 1 && st.Leases[0].PID > 0
+				})
 				c.stop(t, b)
 			}
 			select {

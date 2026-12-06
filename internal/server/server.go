@@ -330,8 +330,8 @@ func hold(ctx context.Context, conn *proto.Conn, req proto.Msg, n *node.Node, fi
 		select {
 		case <-ctx.Done():
 			return
-		case why := <-lease.Drains():
-			if !u.send(proto.Msg{Op: proto.OpDrain, Reason: why}) {
+		case d := <-lease.Drains():
+			if !u.send(proto.Msg{Op: proto.OpDrain, Reason: d.Reason, MaxWaitS: d.MaxWait.Seconds()}) {
 				return
 			}
 		case why := <-lease.Waits():
@@ -455,14 +455,15 @@ func holdAll(ctx context.Context, u *consumer, req proto.Msg, r broker.Request, 
 	if !u.send(granted) {
 		return
 	}
-	drains := make(chan string)
+	drains := make(chan broker.Drain)
 	for i, l := range leases {
 		go func() {
 			for {
 				select {
-				case why := <-l.Drains():
+				case d := <-l.Drains():
+					d.Reason = names[i] + ": " + d.Reason
 					select {
-					case drains <- names[i] + ": " + why:
+					case drains <- d:
 					case <-ctx.Done():
 						return
 					}
@@ -476,8 +477,8 @@ func holdAll(ctx context.Context, u *consumer, req proto.Msg, r broker.Request, 
 		select {
 		case <-ctx.Done():
 			return
-		case why := <-drains:
-			if !u.send(proto.Msg{Op: proto.OpDrain, Reason: why}) {
+		case d := <-drains:
+			if !u.send(proto.Msg{Op: proto.OpDrain, Reason: d.Reason, MaxWaitS: d.MaxWait.Seconds()}) {
 				return
 			}
 		case m := <-incoming:

@@ -6,6 +6,67 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- `front = "127.0.0.1:PORT"` on a `[[engine]]` entry gives an engine the gateway starts the same
+  door `berth run --front` gives a llama-swap model. With `park = "checkpoint"` and
+  `{{BERTH_PORT}}` in `start`, a request to the front waits on Berth while the engine sleeps, and
+  the gateway resumes the parked lease before it forwards. `front` is refused on a `type =
+  "comfyui"` entry.
+- The gateway proxies the Anthropic messages and Responses APIs unchanged: `POST /v1/messages`,
+  `POST /v1/messages/count_tokens` and `POST /v1/responses`, plus their `/cards/{card}` forms. It also
+  accepts the node key in `x-api-key` as it does a bearer token, so Claude Code needs no translation,
+  and deletes that header before proxying.
+- `GET /system_stats` and `GET /object_info` (and `/object_info/CLASS`) proxy to ComfyUI on the
+  gateway's keyed port, as `/queue` does.
+- The gateway refuses a request whose prompt cannot fit a live engine's reported context window.
+  When the prompt text is longer in bytes than the window, it asks the engine to count the prompt
+  with `POST /tokenize`, and answers 400 with code `context_exceeded`, naming the counted tokens
+  and the window, instead of forwarding the request for the engine to fail late. A tokenize error
+  passes the request through, and a window of 0 (unknown) never refuses.
+- berthd raises one `alert.raised` event and one notification when a model answers more than half of
+  its requests with a 5xx over 10 minutes (at least 20 requests), and clears it when the model
+  recovers. It checks the in-memory request log once a minute and keeps the state in memory.
+
+### Changed
+
+- A batch waiter that waits longer than 10 minutes now ranks as interactive for ordering and drain decisions, so a
+  stream of interactive requests cannot starve it forever. When the swap book has measured the waiter's engine
+  start, the limit is 4 times that start when it is longer than 10 minutes. `berth why` and `berth events` show a
+  `lease.promoted` event with the wait that aged it. Aging never lifts a waiter over a foreground, hold, pinned or
+  training holder, and `min_turn` still protects a holder. Set `age_after` under `[priority]` to a fixed limit, or
+  to `"0s"` (or a negative value) to turn aging off. With no key, the limit is automatic. An aged batch waiter
+  ranks as interactive, so it can drain an interactive holder through the normal equal-priority rules. Aging
+  changes the order only: an aged batch waiter keeps its batch class for the `preempt_after` ceiling. An aged
+  waiter that no drain can help no longer blocks a later waiter that fits beside the holder.
+- A drain for a strictly higher-priority request now waits at most 2 minutes for the holder's request boundary,
+  then stops the engine through the normal ladder (drain URL, SIGTERM, SIGKILL). Before, a batch job that kept its
+  engine busy held the card until the waiter's `--wait` ran out. A batch request or ComfyUI job still running after
+  2 minutes is cut off. To keep the old behavior, set `preempt_after = "0s"` under `[priority]`. Equal-priority
+  drains, holds, pinned leases and trainings get no ceiling, and `min_turn` still protects a holder first. A
+  ceiling that arrives while a drain already runs (a window closed, or an equal-priority handoff started it)
+  tightens that drain in place, measured from the start of its boundary wait, instead of being lost.
+
+### Fixed
+
+- A drain no longer writes KV snapshots to disk before it parks. A checkpoint or a llama.cpp-style offload keeps
+  the prompt cache in RAM, so the snapshot was wasted; it now runs only when the park is refused, fails, or is not
+  offered. An evicted parked engine still saves before it stops, unless it is checkpointed and cannot answer.
+- A stop signal sent to `berth run` right after its grant no longer kills the wrapper and leaves the engine
+  running without it. The wrapper told berthd it was attached before its signal handler was installed; it now
+  attaches only after the handler is in place.
+- On the Anthropic messages routes, a start failure and the other gateway errors use the Anthropic
+  error shape, as a JSON body and as a stream error event, so an Anthropic client reads them. The
+  OpenAI routes keep their shape, and the berth reason code stays in the message.
+- The gateway answers 413 for a request body over 256 MiB instead of cutting it and reporting a
+  missing model. A body that is not valid JSON now gets its own message, apart from a body with no
+  model. (#360)
+- The gateway's page-cache prefetch no longer adds reads when the machine is short of RAM. It does not
+  start when `MemAvailable` minus the files' total size is below the gateway's headroom floor, or when PSI
+  memory `full avg10` is above 10 percent. It stops between files when that figure crosses 10. A machine
+  without PSI or `MemAvailable` keeps the old behavior. Set an engine's `prefetch = []` to turn its prefetch
+  off.
+
 ### Documentation
 
 - The README compares Berth with llama-swap in a short table: the whole card, the driver check,

@@ -47,7 +47,7 @@ func placeLine(seat int, ahead *lease) string {
 	if ahead == nil {
 		return "next in line: "
 	}
-	return fmt.Sprintf("%s in line (behind %s %s): ", ordinal(seat), ahead.prio.String(), ahead.engine)
+	return fmt.Sprintf("%s in line (behind %s %s): ", ordinal(seat), ahead.effectivePrio().String(), ahead.engine)
 }
 
 // notifyWait tells every waiter where it stands: the head reads its place

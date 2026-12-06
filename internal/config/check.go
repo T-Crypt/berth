@@ -23,7 +23,15 @@ const (
 	DefaultEvery        = 5 * time.Second
 	DefaultJuggleWindow = 15 * time.Second
 	DefaultClearPolls   = 3
+	// DefaultPreemptAfter bounds a drain for a strictly higher-priority
+	// waiter at a busy request boundary.
+	DefaultPreemptAfter = 2 * time.Minute
 )
+
+// PortPlaceholder is where an engine behind a front takes the port the run
+// picks for it: start = ["engine", "--port", "{{BERTH_PORT}}"]. Runner
+// re-exports it as runner.PortPlaceholder.
+const PortPlaceholder = "{{BERTH_PORT}}"
 
 // Resolve returns c with every default of the file's schema materialised, so
 // no caller has to know which zero means "unset".
@@ -51,8 +59,24 @@ func Resolve(c Config) Config {
 	if c.Priority.JuggleWindow.Duration == 0 {
 		c.Priority.JuggleWindow.Duration = DefaultJuggleWindow
 	}
+	// A missing ceiling is the default; an explicit 0 or a negative value
+	// is a decision (off) and survives, because the pointer keeps it apart
+	// from a missing key.
+	if c.Priority.PreemptAfter == nil {
+		d := Duration{DefaultPreemptAfter}
+		c.Priority.PreemptAfter = &d
+	}
 	if c.Park.TTL.Duration == 0 {
 		c.Park.TTL.Duration = DefaultParkTTL
+	}
+	// An engine behind a front is reached at the front, not at the port it
+	// held before a run: the run writes a fresh port into its command and
+	// the front listens where front names. Readers and the gateway both
+	// talk to that door.
+	for i := range c.Engine {
+		if c.Engine[i].Front != "" {
+			c.Engine[i].URL = "http://" + c.Engine[i].Front
+		}
 	}
 	return c
 }

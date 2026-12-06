@@ -158,6 +158,13 @@ type Engine struct {
 	// the built-in adapter for its side.
 	ParkURL   string `toml:"park_url,omitempty" json:"park_url,omitempty" yaml:"park_url,omitempty"`
 	ResumeURL string `toml:"resume_url,omitempty" json:"resume_url,omitempty" yaml:"resume_url,omitempty"`
+	// Front is the loopback address the engine's requests come to, as berth
+	// run --front: the door that holds a request while a checkpointed engine
+	// sleeps in RAM. It needs park = "checkpoint", and start must carry
+	// PortPlaceholder where the engine's own port goes. The entry's URL is
+	// read as this address, since that is where the engine serves while the
+	// run owns it.
+	Front string `toml:"front,omitempty" json:"front,omitempty" yaml:"front,omitempty"`
 	// Lend "hook" lets Berth ask the engine to give part of its memory on
 	// a card back while it keeps serving, and take it back later. LendURL
 	// is the base of the Berth lend protocol (contrib/LEND-PROTOCOL.md); a
@@ -466,6 +473,43 @@ type PriorityConfig struct {
 	// JuggleWindow: default 15s; "0s" keeps the default, a negative value
 	// turns juggle handling off (last switch always wins).
 	JuggleWindow Duration `toml:"juggle_window" json:"juggle_window" yaml:"juggle_window"`
+	// PreemptAfter bounds the wait at a request boundary when a strictly
+	// higher-priority waiter drains a holder: a batch job that never idles
+	// cannot keep the card. Default 2m. A pointer, so a missing key takes
+	// the default while an explicit 0 or a negative value turns the ceiling
+	// off.
+	PreemptAfter *Duration `toml:"preempt_after,omitempty" json:"preempt_after,omitempty" yaml:"preempt_after,omitempty"`
+	// AgeAfter is how long a batch waiter waits before it ranks as
+	// interactive. A pointer, so a missing key means automatic: the larger
+	// of 10 minutes and 4 times the engine's measured start. A positive
+	// value sets a fixed limit; an explicit 0 or a negative value turns
+	// aging off.
+	AgeAfter *Duration `toml:"age_after,omitempty" json:"age_after,omitempty" yaml:"age_after,omitempty"`
+}
+
+// PreemptCeiling is the resolved boundary ceiling for a higher-priority
+// preempt: the default when the key is missing, 0 when it is off.
+func (c *Config) PreemptCeiling() time.Duration {
+	if c.Priority.PreemptAfter == nil {
+		return DefaultPreemptAfter
+	}
+	if c.Priority.PreemptAfter.Duration <= 0 {
+		return 0
+	}
+	return c.Priority.PreemptAfter.Duration
+}
+
+// AgeAfterSetting encodes the batch aging limit for the broker: 0 means
+// automatic (the larger of 10 minutes and 4 times the measured start), a
+// negative value means off, and a positive value is the fixed limit.
+func (c *Config) AgeAfterSetting() time.Duration {
+	if c.Priority.AgeAfter == nil {
+		return 0
+	}
+	if c.Priority.AgeAfter.Duration <= 0 {
+		return -1
+	}
+	return c.Priority.AgeAfter.Duration
 }
 
 // AlertsConfig is the threshold table the node evaluates on its sample cycle.
@@ -623,6 +667,9 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	if d := c.Priority.AgeAfter; d != nil && d.Duration > 0 && d.Duration < time.Second {
+		errs = append(errs, errors.New("priority.age_after must be at least 1s, or 0s or a negative value to turn aging off"))
+	}
 	ordered := map[string]bool{}
 	for i, o := range c.Priority.Order {
 		switch {
@@ -737,9 +784,10 @@ func (c *Config) Validate() error {
 		case "", "off", "hook":
 		case "checkpoint":
 			// A checkpointed engine needs a front that holds its requests
-			// (docs/design.md, rule 3), and a front is one run's own
-			// address: only the berth run line can name it.
-			errs = append(errs, fmt.Errorf("%s: park = \"checkpoint\" goes on the engine's berth run line with --front, which names its door", where))
+			// (docs/design.md, rule 3).
+			if e.Front == "" {
+				errs = append(errs, fmt.Errorf("%s: park = \"checkpoint\" needs front, the loopback address its requests come to", where))
+			}
 		default:
 			errs = append(errs, fmt.Errorf("%s: park %q is not off or hook", where, e.Park))
 		}
@@ -756,6 +804,20 @@ func (c *Config) Validate() error {
 		}
 		if e.Park == "hook" && !slices.Contains(park.BuiltInKinds(), e.Type) && (e.ParkURL == "") != (e.ResumeURL == "") {
 			errs = append(errs, fmt.Errorf("%s: park = \"hook\" for a %s engine needs both park_url and resume_url, or neither: with neither, Berth tries the Berth park protocol", where, e.Type))
+		}
+		if e.Front != "" {
+			if e.Type == "comfyui" {
+				errs = append(errs, fmt.Errorf("%s: front is not supported for a comfyui engine: its /ws stays open for the browser session, so a drain never closes the door, and /system_stats and /object_info are reads that cannot wake a parked engine", where))
+			}
+			if e.Park != "checkpoint" {
+				errs = append(errs, fmt.Errorf("%s: front is for park = \"checkpoint\"", where))
+			}
+			if err := Loopback(e.Front); err != nil {
+				errs = append(errs, fmt.Errorf("%s: front: %w", where, err))
+			}
+			if !slices.ContainsFunc(e.Start, func(a string) bool { return strings.Contains(a, PortPlaceholder) }) {
+				errs = append(errs, fmt.Errorf("%s: front needs %s in start, where the engine's port goes", where, PortPlaceholder))
+			}
 		}
 		switch e.Lend {
 		case "", "off":

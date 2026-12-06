@@ -127,6 +127,15 @@ type Config struct {
 	// JuggleWindow: an equal-priority drain of a holder granted less than
 	// this ago is a juggle, decided by rank. 0 = DefaultJuggleWindow; < 0 = off.
 	JuggleWindow time.Duration
+	// PreemptAfter bounds the boundary wait of a drain for a strictly
+	// higher-priority waiter: after it the runner stops the engine instead
+	// of waiting for an idle slot. 0 = no ceiling.
+	PreemptAfter time.Duration
+	// AgeAfter decides when a batch waiter ranks as interactive: 0 is
+	// automatic (max(10 minutes, 4 times its engine's measured start)), a
+	// negative value turns aging off, and a positive value is the fixed
+	// limit.
+	AgeAfter time.Duration
 	// UsageFile keeps the card-hours per engine across restarts; "" = memory only.
 	UsageFile string
 	// FootprintFile keeps the VRAM footprints measured per engine across
@@ -351,6 +360,14 @@ type lease struct {
 	// bumpedN is set by berth queue bump: within its priority class the
 	// latest bump goes first, ahead of every waiter never bumped.
 	bumpedN uint64
+	// aged is set once a batch waiter has waited past its aging limit:
+	// from then on it ranks as interactive, for ordering and for drain
+	// decisions, while it waits. A holder keeps its own class.
+	aged bool
+	// drainMax is the ceiling last sent in this lease's Drain: 0 means the
+	// runner waits at its boundary with no limit. A higher-priority waiter
+	// that arrives during the drain replaces a looser ceiling.
+	drainMax time.Duration
 	// parkedAt is when the lease became parked; parkedCall is when the
 	// runner said its park call was done (the parked transition waits for
 	// a later card read). resumed marks a waiting lease that came from
@@ -388,7 +405,7 @@ type lease struct {
 
 	grantCh  chan struct{}
 	resumeCh chan struct{}
-	drainCh  chan string
+	drainCh  chan Drain
 	waitCh   chan string
 	yieldCh  chan time.Duration // Yield; only the newest is kept
 	// lendAsk and returnAsk are the asks the broker made and this lease's
@@ -431,6 +448,65 @@ func (l *lease) awaitingGrant() bool {
 // an order among leases).
 func (l *lease) inTurn(now time.Time) bool {
 	return l.minTurn > 0 && !l.unused && now.Sub(l.granted) < l.minTurn
+}
+
+// effectivePrio is the class a waiter ranks by: a batch waiter that waited
+// past its aging limit ranks as interactive, so a stream of later
+// interactive requests cannot starve it. It never lifts a waiter over
+// foreground or hold, and it does not change the class a granted holder
+// keeps.
+func (l *lease) effectivePrio() Priority {
+	if l.aged && l.prio == Batch {
+		return Interactive
+	}
+	return l.prio
+}
+
+// defaultAgeAfter is how long a batch waiter waits before it ranks as
+// interactive when Berth has not measured its engine's start.
+const defaultAgeAfter = 10 * time.Minute
+
+// ageLimit is how long w waits before it ages: 0 when aging is off, the
+// fixed AgeAfter when set, and otherwise max(10 minutes, four of its
+// engine's measured starts). A job whose own load takes long is not
+// promoted before it could ever have loaded.
+func (b *Broker) ageLimit(w *lease) time.Duration {
+	switch {
+	case b.cfg.AgeAfter < 0:
+		return 0
+	case b.cfg.AgeAfter > 0:
+		return b.cfg.AgeAfter
+	}
+	if b.cfg.SwapCost != nil {
+		if es := b.cfg.SwapCost.Estimate(w.key(), b.startTier(w)); es.Known {
+			if d := 4 * es.Took; d > defaultAgeAfter {
+				return d
+			}
+		}
+	}
+	return defaultAgeAfter
+}
+
+// ageWaiters promotes every batch waiter whose wait has reached its aging
+// limit, once, and says so in the event stream. Called with b.mu held.
+func (b *Broker) ageWaiters(now time.Time) {
+	for _, w := range b.queue {
+		if w.aged || w.prio != Batch || !w.window.Contains(now) {
+			continue
+		}
+		limit := b.ageLimit(w)
+		if limit <= 0 {
+			continue
+		}
+		waited := now.Sub(w.arrived)
+		if waited < limit {
+			continue
+		}
+		w.aged = true
+		detail := fmt.Sprintf("batch waiter aged %s; ranked as interactive", waited.Round(time.Second))
+		b.emit(proto.Event{Kind: proto.EvPromoted, Lease: w.id, Engine: w.engine, Detail: detail})
+		b.log.Info("aged batch waiter", "lease", w.id, "engine", w.engine, "waited", waited.Round(time.Second))
+	}
 }
 
 // noteServed reads whether each active lease's engine serves, for the
@@ -481,7 +557,7 @@ func newLease(id string, r Request, now time.Time) *lease {
 		arrived:      now,
 		grantCh:      make(chan struct{}),
 		resumeCh:     make(chan struct{}, 1),
-		drainCh:      make(chan string, 1),
+		drainCh:      make(chan Drain, 1),
 		waitCh:       make(chan string, 8),
 		yieldCh:      make(chan time.Duration, 1),
 		lendSig:      make(chan struct{}, 1),
@@ -1181,6 +1257,7 @@ func (b *Broker) allowed(name string) bool {
 // blocked waiter jumps it, so a big request is not starved by small ones.
 func (b *Broker) schedule(now time.Time) {
 	b.applyBookings(now)
+	b.ageWaiters(now)
 	if b.cardState != "" {
 		// The card does not serve the node, so nothing new is granted, and
 		// every waiter reads the same reason. The VFIO hold itself keeps
@@ -1207,8 +1284,8 @@ func (b *Broker) schedule(now time.Time) {
 	for _, w := range later {
 		b.setWait(w, fmt.Sprintf("outside its window %s; opens in %s", w.window, opensIn(w.window.Opens(now))))
 	}
-	for len(b.queue) > 0 {
-		w := b.queue[0]
+	for i := 0; i < len(b.queue); {
+		w := b.queue[i]
 		// A fresh daemon does not yet know what engines that ran under the
 		// last one hold; granting now could put a second engine on a card
 		// that is already full. The Tick after the window lifts this.
@@ -1228,7 +1305,8 @@ func (b *Broker) schedule(now time.Time) {
 			// nothing until every card fits; its gang grants them all
 			// at once. Until then it keeps its place at the head.
 			b.setWait(w, fmt.Sprintf("fits on %s; waiting for its other cards", b.cfg.Card))
-			b.notifyWait(b.queue[1:], fmt.Sprintf("next in line: %s waits for its other cards", w.engine))
+			others := slices.DeleteFunc(slices.Clone(b.queue), func(q *lease) bool { return q == w })
+			b.notifyWait(others, fmt.Sprintf("next in line: %s waits for its other cards", w.engine))
 			w.gang.poke()
 			return
 		}
@@ -1236,31 +1314,97 @@ func (b *Broker) schedule(now time.Time) {
 			b.grant(w, now)
 			continue
 		}
+		b.tightenDraining(w)
+		if w.aged && len(victims) == 0 {
+			// An aged batch waiter can reach a head no drain helps: a
+			// foreground, hold, pinned or training holder blocks it, or
+			// nothing it drains would fit it. Aging changes the order
+			// only, so a waiter behind it that does fit still runs.
+			b.setWait(w, reason)
+			i++
+			continue
+		}
 		for _, v := range victims {
-			b.drain(v, fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio))
+			var maxWait time.Duration
+			if b.cfg.PreemptAfter > 0 && w.prio > v.prio {
+				maxWait = b.cfg.PreemptAfter
+			}
+			b.drain(v, fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio), maxWait)
 		}
 		b.notifyWait(b.queue, reason)
 		return
 	}
 }
 
+// Drain is a request to give the card back. Reason is what the holder and
+// the event stream read: the waiter that needs the card, or the window that
+// closed. MaxWait, when positive, bounds the runner's wait at a request
+// boundary: the broker sets it only when a strictly higher-priority waiter
+// preempts the holder, so a batch job that never idles cannot keep the card.
+type Drain struct {
+	Reason  string
+	MaxWait time.Duration
+}
+
+func (d Drain) String() string { return d.Reason }
+
 // drain asks a holder to give the card back: its runner hears OpDrain with
 // why and stops the engine at the boundary it names (a slot, a job), never
 // mid-request. why is what the holder and the event stream read, so it names
 // what asked: the waiter that needs the card, or the window that closed.
+// maxWait bounds the boundary wait; 0 leaves it to the runner's drain_max.
 // Called with b.mu held.
-func (b *Broker) drain(l *lease, why string) {
+func (b *Broker) drain(l *lease, why string, maxWait time.Duration) {
 	l.state = draining
+	l.drainMax = maxWait
 	// Its memory goes with the drain: an open lend is dropped, and
 	// never asked back, since the borrower still holds it (rule 2).
 	b.clearLend(l, "it is draining")
-	select {
-	case l.drainCh <- why:
-	default:
-	}
+	l.sendDrain(Drain{Reason: why, MaxWait: maxWait})
 	b.log.Info("draining", "lease", l.id, "engine", l.engine, "why", why)
 	b.counters.Drains++
 	b.emit(proto.Event{Kind: proto.EvDraining, Lease: l.id, Engine: l.engine, Detail: why})
+}
+
+// tightenDraining sends a tighter ceiling to every holder already draining
+// for a waiter w of a strictly higher class. A drain that started without a
+// ceiling (a closed window, an equal-priority handoff) would otherwise wait
+// at its boundary forever. The drain is not started again: only its ceiling
+// changes, so the event stream and the drain count keep their first entry.
+// Called with b.mu held.
+func (b *Broker) tightenDraining(w *lease) {
+	if b.cfg.PreemptAfter <= 0 {
+		return
+	}
+	for _, h := range b.holders() {
+		if h == w || h.state != draining || w.prio <= h.prio {
+			continue
+		}
+		if h.drainMax > 0 && h.drainMax <= b.cfg.PreemptAfter {
+			continue
+		}
+		h.drainMax = b.cfg.PreemptAfter
+		h.sendDrain(Drain{Reason: fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio), MaxWait: b.cfg.PreemptAfter})
+		b.log.Info("tightened a drain ceiling", "lease", h.id, "engine", h.engine,
+			"ceiling", b.cfg.PreemptAfter, "why", w.engine)
+	}
+}
+
+// sendDrain hands the runner a Drain, replacing one it has not read yet so a
+// later, tighter ceiling is never dropped. A drain already read cannot be
+// taken back; the runner tightens the one it is running from the new one.
+// Called with b.mu held.
+func (l *lease) sendDrain(d Drain) {
+	select {
+	case l.drainCh <- d:
+		return
+	default:
+	}
+	select {
+	case <-l.drainCh:
+	default:
+	}
+	l.drainCh <- d
 }
 
 // grant gives the card to w, a waiter at the head of the queue. b.mu must be
@@ -1319,8 +1463,8 @@ func (b *Broker) sortQueue() {
 		if ri, rj := b.inRun(b.queue[i], now), b.inRun(b.queue[j], now); ri != rj {
 			return ri
 		}
-		if b.queue[i].prio != b.queue[j].prio {
-			return b.queue[i].prio > b.queue[j].prio
+		if pi, pj := b.queue[i].effectivePrio(), b.queue[j].effectivePrio(); pi != pj {
+			return pi > pj
 		}
 		if b.queue[i].bumpedN != b.queue[j].bumpedN {
 			return b.queue[i].bumpedN > b.queue[j].bumpedN
@@ -1522,10 +1666,11 @@ func (c cardBudget) avail() uint64   { return sat(c.ceiling(), c.held) }
 // evaluate decides whether w fits now. If not, it returns why and which
 // holders to drain; no victims means draining would not help, so w waits.
 func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
-	if b.cordoned && w.prio != Hold {
+	wp := w.effectivePrio()
+	if b.cordoned && wp != Hold {
 		return false, "the card is cordoned; berth uncordon lets new work in", nil
 	}
-	if d, ok := proto.BookingAt(b.bookings, proto.BookDown, "", now); ok && w.prio != Hold && !w.training {
+	if d, ok := proto.BookingAt(b.bookings, proto.BookDown, "", now); ok && wp != Hold && !w.training {
 		return false, downWhy(d), nil
 	}
 	if !w.window.Contains(now) {
@@ -1596,21 +1741,21 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 			// for it to become parked (or fall back to a drain); evicting
 			// it mid-park would throw the park away.
 			pending = append(pending, h)
-		case h.pinned || h.prio > w.prio, w.prio != Hold && b.inRun(h, now) && !b.inRun(w, now):
+		case h.pinned || h.prio > wp, wp != Hold && b.inRun(h, now) && !b.inRun(w, now):
 			blockers = append(blockers, h)
-		case w.prio != Hold && h.inTurn(now):
+		case wp != Hold && h.inTurn(now):
 			// A minimum turn: the holder keeps the card until its turn
 			// ends, whatever the waiter's priority; only a hold (a game,
 			// a call, the operator's own berth hold) takes it out before.
 			kept = append(kept, h)
 			keptWhy = h.turnWhy(now)
 			continue
-		case w.prio != Hold && b.inBatch(h, w):
+		case wp != Hold && b.inBatch(h, w):
 			k, bt := b.batchOf(h)
 			kept = append(kept, h)
 			keptWhy = batchWhy(k, bt)
 			continue
-		case h.prio == w.prio:
+		case h.prio == wp:
 			// A tie is the holder's, unless it is the waiter's booked turn.
 			if keep, why := b.keeps(h, w, now); keep && (!b.inRun(w, now) || b.inRun(h, now)) {
 				kept, keptWhy = append(kept, h), why
@@ -1741,8 +1886,9 @@ type Lease struct {
 
 func (l *Lease) ID() string { return l.l.id }
 
-// Drains delivers the reason when the broker wants the berth back.
-func (l *Lease) Drains() <-chan string { return l.l.drainCh }
+// Drains delivers the reason when the broker wants the berth back, and the
+// boundary ceiling a higher-priority preempt puts on it.
+func (l *Lease) Drains() <-chan Drain { return l.l.drainCh }
 
 // Contested is how many bytes squatters held on the card at grant time.
 // Report-only means the grant still happens; it must not happen silently.

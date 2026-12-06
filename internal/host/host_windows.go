@@ -69,6 +69,12 @@ func MemPressure(root string) (float64, bool) {
 	return 0, false
 }
 
+// MemFullPressure stays unsupported on Windows for the same reason as
+// MemPressure: the kernel's stall figures are a Linux interface.
+func MemFullPressure(root string) (float64, bool) {
+	return 0, false
+}
+
 // systemTimes is GetSystemTimes as cumulative idle and total time, in
 // 100 ns ticks. Kernel time already includes idle time, so the total is
 // kernel plus user.

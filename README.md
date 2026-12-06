@@ -136,9 +136,17 @@ What Berth adds on top of llama-swap:
 - **`berth gateway`**: one OpenAI-compatible port. Name a model and Berth starts its engine,
   unloads whatever holds the card, waits for the load and streams the answer.
 - It proxies ComfyUI's workflow API too, so an image request queues behind the same lease.
+- **OpenAI, Anthropic and Responses clients.** `/v1/chat/completions`, `/v1/completions`,
+  `/v1/embeddings`, `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses` reach the engine
+  unchanged. The node key is accepted as a bearer token or in `x-api-key`, so Claude Code needs no
+  translation:
+
+  ```sh
+  ANTHROPIC_BASE_URL=http://127.0.0.1:9799 ANTHROPIC_API_KEY=$(berth key) claude
+  ```
 - **Wake pages** (`--gui-listen`): a bookmark to a stopped engine's web UI shows who holds the
   card and a Launch button, says what the start waits for, and opens the UI once it answers.
-- Bearer key on every API route, loopback only, browser origins refused.
+- Node key on every API route (bearer or `x-api-key`), loopback only, browser origins refused.
 
 **Models**
 - **`berth pull hf:org/repo:Q4_K_M`** downloads from Hugging Face, resumes where it stopped,
@@ -182,7 +190,10 @@ What Berth adds on top of llama-swap:
   a request would run now and what the start costs, and `berth contract ENGINE` prints an engine's VRAM, RAM, turn
   and switch times, each marked declared, measured or unknown. The event log is kept on disk across restarts.
 - **Alerts** to the desktop or a webhook, `/metrics` for Prometheus, and `berth export` for
-  CSV or JSON.
+  CSV or JSON. Berth also watches the request log: when one model answers more than half of
+  its requests with a 5xx over 10 minutes, with at least 20 requests in that window, it
+  raises one `alert.raised` event and one desktop notification for that model. It clears the
+  alert when the model drops back below the threshold.
 
 **Built for agents and scripts**
 - **`berth skill install`** teaches Claude Code, Codex, OpenCode, Hermes Agent and other agents to ask Berth

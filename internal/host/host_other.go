@@ -12,5 +12,8 @@ func MemAvailable(string) uint64 { return 0 }
 // MemPressure has no reading off Unix, so it reports unsupported.
 func MemPressure(string) (float64, bool) { return 0, false }
 
+// MemFullPressure has no reading off Unix, so it reports unsupported.
+func MemFullPressure(string) (float64, bool) { return 0, false }
+
 // Read has no counters off Unix, so the stats come back unsupported.
 func (r *Reader) Read() Stats { return Stats{} }

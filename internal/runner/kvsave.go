@@ -22,8 +22,10 @@ import (
 // holds the card no longer than this. A var so tests can shorten it.
 var kvSaveTimeout = 60 * time.Second
 
-// kvSave is that step of the drain, called after the slot boundary and
-// before the park step or anything stops the engine. It saves the idle
+// kvSave is that step of the drain, called on the stop path: after the slot
+// boundary, after the park step has been passed over or refused, and
+// before anything stops the engine. A park that succeeds keeps the KV in
+// RAM, so nothing is saved then. It saves the idle
 // slots Plan hands back, records each save, then evicts the directory down
 // to its budget. An engine without KVDir or KVBase skips everything.
 func kvSave(o Options, done <-chan struct{}, say func(string, ...any)) {

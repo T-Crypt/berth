@@ -104,7 +104,7 @@ func configBullets(c *Context, cfg config.Config) {
 	enginesBlock(c, cfg)
 	metricsBlock(c, cfg)
 	harborGatewayBlock(c, cfg)
-	if len(cfg.Priority.Order) > 0 || c.Verbose {
+	if len(cfg.Priority.Order) > 0 || cfg.Priority.AgeAfter != nil || c.Verbose {
 		priorityBullet(c, cfg)
 	}
 	if cfg.AlertsSet() || c.Verbose {
@@ -207,7 +207,20 @@ func priorityBullet(c *Context, cfg config.Config) {
 	if cfg.Priority.JuggleWindow.Duration < 0 {
 		window = "off"
 	}
-	c.Bullet("Priority: %s, juggle window %s", rank, window)
+	preempt := cfg.PreemptCeiling()
+	preemptText := "off"
+	if preempt > 0 {
+		preemptText = preempt.String()
+	}
+	age := "auto (10m or 4x the measured start, whichever is longer)"
+	switch d := cfg.Priority.AgeAfter; {
+	case d == nil:
+	case d.Duration <= 0:
+		age = "off"
+	default:
+		age = d.String()
+	}
+	c.Bullet("Priority: %s, juggle window %s, preempt after %s, age batch after %s", rank, window, preemptText, age)
 }
 
 func alertsBullet(c *Context, cfg config.Config) {

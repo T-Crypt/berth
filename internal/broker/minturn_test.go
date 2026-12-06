@@ -211,7 +211,7 @@ func TestStatusCarriesTheRemainingTurn(t *testing.T) {
 
 // holderDrains exposes a holder's drain channel by engine, for the tests
 // that hold on to nothing but the name.
-func holderDrains(b *Broker, engine string) <-chan string {
+func holderDrains(b *Broker, engine string) <-chan Drain {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, l := range b.leases {

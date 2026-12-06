@@ -288,3 +288,62 @@ func TestEngineKindValidated(t *testing.T) {
 		t.Fatalf("stt rejected: %v", err)
 	}
 }
+
+// A missing age_after is automatic, a positive value is a fixed limit, and
+// an explicit zero or a negative value turns aging off. A positive value
+// under a second is refused.
+func TestAgeAfterMissingFixedAndOff(t *testing.T) {
+	auto := Resolve(Config{})
+	if got := auto.AgeAfterSetting(); got != 0 {
+		t.Errorf("missing age_after setting = %s, want 0 (automatic)", got)
+	}
+	fixed, err := Load(write(t, "[priority]\nage_after = \"5m\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fixed.AgeAfterSetting(); got != 5*time.Minute {
+		t.Errorf("fixed age_after = %s, want 5m", got)
+	}
+	zero, err := Load(write(t, "[priority]\nage_after = \"0s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := zero.AgeAfterSetting(); got >= 0 {
+		t.Errorf("explicit 0 age_after = %s, want negative (off)", got)
+	}
+	neg, err := Load(write(t, "[priority]\nage_after = \"-1s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := neg.AgeAfterSetting(); got >= 0 {
+		t.Errorf("negative age_after = %s, want negative (off)", got)
+	}
+	if _, err := Load(write(t, "[priority]\nage_after = \"500ms\"\n")); err == nil || !strings.Contains(err.Error(), "age_after") {
+		t.Errorf("500ms age_after: error = %v, want a validation error", err)
+	}
+}
+
+// A missing preempt_after takes the default ceiling; an explicit zero turns
+// it off, because the pointer keeps the two apart.
+func TestPreemptAfterDefaultAndZero(t *testing.T) {
+	c := Resolve(Config{})
+	if got := c.PreemptCeiling(); got != DefaultPreemptAfter {
+		t.Errorf("default preempt ceiling = %s, want %s", got, DefaultPreemptAfter)
+	}
+
+	off, err := Load(write(t, "[priority]\npreempt_after = \"0s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := off.PreemptCeiling(); got != 0 {
+		t.Errorf("explicit 0 preempt ceiling = %s, want 0 (off)", got)
+	}
+
+	neg, err := Load(write(t, "[priority]\npreempt_after = \"-1s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := neg.PreemptCeiling(); got != 0 {
+		t.Errorf("negative preempt ceiling = %s, want 0 (off)", got)
+	}
+}
