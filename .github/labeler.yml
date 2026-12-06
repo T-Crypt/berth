@@ -1,0 +1,55 @@
+area/broker:
+  - changed-files:
+      - any-glob-to-any-file: "internal/broker/**"
+
+area/gateway:
+  - changed-files:
+      - any-glob-to-any-file: "internal/gateway/**"
+
+area/runner:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "internal/runner/**"
+          - "internal/runs/**"
+
+area/harbor:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "internal/harbor/**"
+          - "internal/store/**"
+
+area/cli:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "internal/cli/**"
+          - "cmd/**"
+
+area/config:
+  - changed-files:
+      - any-glob-to-any-file: "internal/config/**"
+
+area/engines:
+  - changed-files:
+      - any-glob-to-any-file: "internal/engines/**"
+
+area/gpu:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "internal/gpu/**"
+          - "internal/procs/**"
+
+platform/windows:
+  - changed-files:
+      - any-glob-to-any-file: "**/*_windows.go"
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**"
+          - "README.md"
+          - "contrib/**/*.md"
+          - "CHANGELOG.md"
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file: ".github/**"

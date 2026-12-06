@@ -6,6 +6,13 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Documentation
+
+- The README compares Berth with llama-swap in a short table: the whole card, the driver check,
+  stowaway reports, ComfyUI, holds and claims, priorities and re-attach.
+
+## [v0.6.2] - 2026-12-05
+
 ### Added
 
 - The gateway proxies the Anthropic messages and Responses APIs unchanged: `POST /v1/messages`,
@@ -14,12 +21,20 @@ has a matching GitHub release whose body comes from its section below.
   and deletes that header before proxying.
 - `GET /system_stats` and `GET /object_info` (and `/object_info/CLASS`) proxy to ComfyUI on the
   gateway's keyed port, as `/queue` does.
+- The gateway refuses a request whose prompt cannot fit a live engine's reported context window.
+  When the prompt text is longer in bytes than the window, it asks the engine to count the prompt
+  with `POST /tokenize`, and answers 400 with code `context_exceeded`, naming the counted tokens
+  and the window, instead of forwarding the request for the engine to fail late. A tokenize error
+  passes the request through, and a window of 0 (unknown) never refuses.
 - `settle = "5s"` on a `[[claim]]` hold makes the process last that long before the hold drains
   anyone. A screenshot script or a launcher probe that runs for a few seconds no longer takes the
   card from its holder. (#337)
 
 ### Fixed
 
+- The gateway answers 413 for a request body over 256 MiB instead of cutting it and reporting a
+  missing model. A body that is not valid JSON now gets its own message, apart from a body with no
+  model. (#360)
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer
   holds the card through the built-in gamescope claim. (#337)
 - A berthd that restarts now sees a live `berth run` or `berth train` engine, even when its wrapper
