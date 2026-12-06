@@ -23,6 +23,29 @@ func TestStopEndToEnd(t *testing.T) {
 	sock := start(t)
 	code, out := launch(runner.Options{Socket: sock, Engine: "ninfer", Grace: 200 * time.Millisecond, Argv: []string{"sleep", "30"}})
 	waitFor(t, "grant", func() bool { return strings.Contains(out.String(), "granted") })
+	// The wrapper prints "granted" before it starts the engine and sends
+	// OpAttach. berth stop only asks a lease with an attached run, so wait
+	// for the lease's PID, not only the grant line.
+	waitFor(t, "attach", func() bool {
+		c, r, err := server.Dial(sock)
+		if err != nil {
+			return false
+		}
+		defer r.Close()
+		if err := c.Send(proto.Msg{Op: proto.OpStatus}); err != nil {
+			return false
+		}
+		m, err := c.Recv()
+		if err != nil || m.Status == nil {
+			return false
+		}
+		for _, l := range m.Status.Leases {
+			if l.Engine == "ninfer" && l.PID > 0 {
+				return true
+			}
+		}
+		return false
+	})
 
 	conn, raw, err := server.Dial(sock)
 	if err != nil {
