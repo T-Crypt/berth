@@ -14,6 +14,11 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- The gateway's page-cache prefetch no longer adds reads when the machine is short of RAM. It does not
+  start when `MemAvailable` minus the files' total size is below the gateway's headroom floor, or when PSI
+  memory `full avg10` is above 10 percent. It stops between files when that figure crosses 10. A machine
+  without PSI or `MemAvailable` keeps the old behavior. Set an engine's `prefetch = []` to turn its prefetch
+  off.
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer
   holds the card through the built-in gamescope claim. (#337)
 - A berthd that restarts now sees a live `berth run` or `berth train` engine, even when its wrapper

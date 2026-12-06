@@ -63,6 +63,10 @@ type Gateway struct {
 	// MemAvailable is RAM available in bytes plus whether the box reports
 	// it; nil reads the live machine. Tests inject a fake here.
 	MemAvailable func() (avail uint64, ok bool)
+	// MemPressure is PSI memory "full avg10": the percent of the last 10 s
+	// in which every task stalled on memory, plus whether the box reports
+	// it; nil reads the live machine. Tests inject a fake here.
+	MemPressure func() (pct float64, ok bool)
 	// Prefetch asks the kernel to read one file into the page cache while a
 	// start waits for the card; nil uses pagecache.Prefetch. Tests inject a
 	// fake here.
@@ -1110,6 +1114,15 @@ func (g *Gateway) memAvailable() (uint64, bool) {
 		return 0, false
 	}
 	return s.RAMTotal - s.RAMUsed, true
+}
+
+// memPressure reads PSI memory "full avg10". ok is false where the box
+// has no PSI, as on Windows and older kernels.
+func (g *Gateway) memPressure() (float64, bool) {
+	if g.MemPressure != nil {
+		return g.MemPressure()
+	}
+	return host.MemFullPressure("")
 }
 
 // run starts e as its own `berth run` process: under the user manager's
