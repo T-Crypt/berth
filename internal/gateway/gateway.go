@@ -680,6 +680,131 @@ func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, size s
 	return body, true
 }
 
+// preflight refuses a request whose prompt cannot fit the context window a
+// live engine reports, before the engine fails late on it. The estimate is
+// bytes/4, a lower bound on the tokens the prompt needs, so a request that
+// would fit is never refused. A window of 0 means the engine reported none
+// and the request passes. It answers the request itself and returns false
+// when it refuses.
+func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target, model string, body []byte, engines []proto.Engine) bool {
+	if !t.live {
+		return true
+	}
+	window, name := liveWindow(t.url, model, engines)
+	if window <= 0 {
+		return true
+	}
+	est := promptBytes(body) / 4
+	if est <= int64(window) {
+		return true
+	}
+	msg := fmt.Sprintf("the prompt needs about %d tokens by a lower-bound estimate (bytes/4), and %s has a context window of %d tokens", est, name, window)
+	if alt := g.contextAlternative(ctx, t, model, window, engines); alt != "" {
+		msg += "; " + alt
+	}
+	apiErrorCode(w, http.StatusBadRequest, "context_exceeded", msg)
+	return false
+}
+
+// liveWindow is the context window the engine behind url reports for model:
+// the model's own window when it lists one, else the engine's. 0 means the
+// engine reports none.
+func liveWindow(url, model string, engines []proto.Engine) (int, string) {
+	want := strings.TrimRight(url, "/")
+	for _, e := range engines {
+		if strings.TrimRight(e.URL, "/") != want {
+			continue
+		}
+		window := e.Window
+		for _, m := range e.Models {
+			if m.Name == model && m.Window > 0 {
+				window = m.Window
+			}
+		}
+		return window, e.Name
+	}
+	return 0, ""
+}
+
+// contextAlternative names another way to run model when one has more room: a
+// live engine that lists the model with a larger window, else a configured
+// engine that serves it. It is empty when there is none. The listing call can
+// reach another engine, so it only runs on the refusal path.
+func (g *Gateway) contextAlternative(ctx context.Context, t target, model string, window int, engines []proto.Engine) string {
+	want := strings.TrimRight(t.url, "/")
+	for _, e := range engines {
+		if !e.Up || strings.TrimRight(e.URL, "/") == want {
+			continue
+		}
+		alt, _ := liveWindow(e.URL, model, engines)
+		if alt > window && slices.Contains(g.listed(ctx, e.URL), model) {
+			return fmt.Sprintf("%s lists %q with a %d-token window", e.Name, model, alt)
+		}
+	}
+	for i := range g.Engines {
+		e := &g.Engines[i]
+		if strings.TrimRight(e.URL, "/") != want && slices.Contains(e.Serves, model) {
+			return fmt.Sprintf("the configured engine %s serves %q", e.Name, model)
+		}
+	}
+	return ""
+}
+
+// promptBytes is the bytes of prompt text in a request body: each message's
+// content (a string or text parts) and the top-level prompt (a string, text
+// parts, or a list of strings). Images and other parts count nothing. It
+// feeds the lower-bound estimate tokens >= bytes/4.
+func promptBytes(body []byte) int64 {
+	var req struct {
+		Prompt   json.RawMessage `json:"prompt"`
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return 0
+	}
+	var n int64
+	for _, m := range req.Messages {
+		n += textBytes(m.Content)
+	}
+	return n + textBytes(req.Prompt)
+}
+
+// textBytes is the bytes of text in one content or prompt value: a string, a
+// list of text parts, or a list of strings. Anything else counts 0.
+func textBytes(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return int64(len(s))
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &parts) == nil {
+		var n int64
+		for _, p := range parts {
+			if p.Type == "text" || p.Type == "" {
+				n += int64(len(p.Text))
+			}
+		}
+		return n
+	}
+	var strs []string
+	if json.Unmarshal(raw, &strs) == nil {
+		var n int64
+		for _, s := range strs {
+			n += int64(len(s))
+		}
+		return n
+	}
+	return 0
+}
+
 // forward reads the model from the body, makes sure its engine is up (under
 // a lease), then proxies the request unchanged. A streaming request whose
 // engine is down gets the SSE preamble first, so the wait for the cold
@@ -710,6 +835,9 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		notServed(w, req.Model, r.PathValue("card"))
+		return
+	}
+	if !g.preflight(r.Context(), w, t, req.Model, body, g.live()) {
 		return
 	}
 	preamble := false
