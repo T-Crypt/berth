@@ -20,7 +20,7 @@ func drainReason(t *testing.T, l *Lease) string {
 	t.Helper()
 	select {
 	case why := <-l.Drains():
-		return why
+		return why.Reason
 	default:
 		t.Fatal("no drain asked of the parked lease")
 	}

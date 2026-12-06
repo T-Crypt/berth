@@ -101,8 +101,16 @@ type Options struct {
 	// processing slot, a running ComfyUI job) before it runs the normal
 	// stop ladder anyway: a wedged engine that keeps reporting busy holds
 	// the card without it. 0 = unbounded, the default, so a long
-	// generation is never cut off.
+	// generation is never cut off. A drain for a strictly higher-priority
+	// waiter also carries the broker's [priority] preempt_after ceiling;
+	// the shorter of the two ends the wait (see preempt).
 	DrainMax time.Duration
+	// preempt is the broker's ceiling on this drain, set from OpDrain's
+	// MaxWaitS only when a strictly higher-priority waiter preempts this
+	// holder. 0 = none. preemptFor is the waiter's reason, used in the
+	// line that says the ceiling ended the wait.
+	preempt    time.Duration
+	preemptFor string
 	// KV snapshots (config kv_snapshots). On a drain, after the slot
 	// boundary and before the park step or anything stops the engine, the
 	// runner saves every idle slot's prompt cache into KVDir through the
@@ -341,18 +349,19 @@ func Run(o Options) int {
 	// its park call.
 	var pendingMu sync.Mutex
 	var pending *queuedDrain
-	startDrain := func(opts Options, reason string) {
+	startDrain := func(opts Options, reason string, maxWait time.Duration) {
 		select {
 		case <-drainTicket:
 		default:
 			pendingMu.Lock()
-			pending = &queuedDrain{opts, reason}
+			pending = &queuedDrain{opts, reason, maxWait}
 			pendingMu.Unlock()
 			return
 		}
 		go func() {
 			defer func() { drainTicket <- struct{}{} }()
-			for next := (&queuedDrain{opts, reason}); next != nil; {
+			for next := (&queuedDrain{opts, reason, maxWait}); next != nil; {
+				next.opts.preempt = next.maxWait
 				drain(next.opts, cmd, line, done, next.reason, say)
 				pendingMu.Lock()
 				next, pending = pending, nil
@@ -376,7 +385,7 @@ func Run(o Options) int {
 					opts := o
 					// Completing a session ends it rather than parking its idle process.
 					opts.Park, opts.Hook = nil, false
-					startDrain(opts, "ComfyUI session complete")
+					startDrain(opts, "ComfyUI session complete", 0)
 				}
 				select {
 				case <-done:
@@ -404,7 +413,7 @@ func Run(o Options) int {
 				err := listen(conn, func(m proto.Msg) {
 					switch {
 					case m.Op == proto.OpDrain:
-						startDrain(o, m.Reason)
+						startDrain(o, m.Reason, time.Duration(m.MaxWaitS*float64(time.Second)))
 					case m.Op == proto.OpParkOK || m.Op == proto.OpRefused:
 						line.note(m)
 					case m.Op == proto.OpLend:
@@ -588,6 +597,7 @@ type boundaryWait struct {
 	refuse   bool
 	engine   string
 	max      time.Duration // 0 = wait as long as it takes
+	because  string        // the waiter's reason, when a preempt ceiling ended the wait
 	start    time.Time     // zero until the first note
 	last     time.Time     // when the last progress line was printed
 	progress string        // what the last read showed, in a progress line
@@ -612,9 +622,12 @@ func (w *boundaryWait) tick(say func(string, ...any)) bool {
 		return false
 	}
 	if w.max > 0 && time.Since(w.start) >= w.max {
-		if w.refuse {
+		switch {
+		case w.refuse:
 			say("drain refused: %s still busy after %s (%s); keeps its lease", w.engine, w.max, w.stop)
-		} else {
+		case w.because != "":
+			say("%s still busy after %s (%s); draining anyway for %s", w.engine, w.max, w.stop, w.because)
+		default:
 			say("%s still busy after %s (%s); draining anyway", w.engine, w.max, w.stop)
 		}
 		return true
@@ -657,7 +670,7 @@ func slotBoundaryAt(o Options, base string, done <-chan struct{}, say func(strin
 			max = 2 * time.Minute
 		}
 	}
-	wait := &boundaryWait{engine: o.Engine, max: max, refuse: o.FailClosed}
+	wait := &boundaryWait{engine: o.Engine, max: max, refuse: o.FailClosed, because: o.preemptFor}
 	n, err := slotsBusy(url, o.APIKey)
 	if err != nil {
 		if failOpen(err) {
@@ -866,8 +879,9 @@ func forwardSignals(cmd *exec.Cmd, done <-chan struct{}, locked func() bool, ask
 // gets Grace to work.
 // queuedDrain is a drain that arrived while another ran.
 type queuedDrain struct {
-	opts   Options
-	reason string
+	opts    Options
+	reason  string
+	maxWait time.Duration
 }
 
 // drainWait is how long a drain waits at its boundary: --drain-max, or
@@ -880,6 +894,13 @@ func drainWait(o Options) time.Duration {
 }
 
 func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reason string, say func(string, ...any)) {
+	// A higher-priority preempt puts a ceiling on the boundary wait. The
+	// shorter of it and drain_max ends the wait; the normal ladder then
+	// stops the engine berth run started.
+	if o.preempt > 0 && (o.DrainMax <= 0 || o.preempt < o.DrainMax) {
+		o.DrainMax = o.preempt
+		o.preemptFor = reason
+	}
 	say("draining %s: %s", o.Engine, reason)
 	line.awaitWake(o.Engine, done, say)
 	if o.DrainComfyUI != "" {
@@ -917,7 +938,11 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 		// engine whose request outlived that wait is never parked
 		// mid-request (docs/design.md, rule 3): this drain stops it.
 		if !o.front.Sleep(drainWait(o)) {
-			say("a request to %s outlived --drain-max %s; stopping it instead of parking it", o.Engine, o.DrainMax)
+			if o.preemptFor != "" {
+				say("a request to %s outlived the preempt ceiling %s (%s); stopping it instead of parking it", o.Engine, o.DrainMax, o.preemptFor)
+			} else {
+				say("a request to %s outlived --drain-max %s; stopping it instead of parking it", o.Engine, o.DrainMax)
+			}
 			o.Park, o.Hook = nil, false
 		}
 	case o.DrainSlots != "":

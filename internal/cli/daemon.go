@@ -180,6 +180,7 @@ func runDaemon(c *Context) int {
 			FootprintFile:  cardFile(*footprintFile, i, name),
 			Order:          cfg.Priority.Order,
 			JuggleWindow:   cfg.Priority.JuggleWindow.Duration,
+			PreemptAfter:   cfg.PreemptCeiling(),
 			Busy:           watcher.Busy,
 			Comfy:          comfy,
 			ReattachWindow: *reattachWin,

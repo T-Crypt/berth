@@ -14,6 +14,10 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A higher-priority request no longer waits forever behind a batch holder that never reaches a request boundary.
+  Its drain now carries `[priority] preempt_after` (default `2m`, `0` or a negative value turns it off), and the
+  runner stops the engine through the normal ladder once that ceiling passes. Equal-priority drains, holds, pinned
+  leases and trainings get no ceiling.
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer
   holds the card through the built-in gamescope claim. (#337)
 - A berthd that restarts now sees a live `berth run` or `berth train` engine, even when its wrapper

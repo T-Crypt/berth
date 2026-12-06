@@ -146,7 +146,7 @@ func drained(t *testing.T, l *Lease) string {
 	t.Helper()
 	select {
 	case why := <-l.Drains():
-		return why
+		return why.Reason
 	case <-time.After(time.Second):
 		t.Fatal("holder was not asked to drain")
 	}
