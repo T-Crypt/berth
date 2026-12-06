@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in Berth did not do what it should
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please strip API keys, tokens and private paths
+        from anything you paste. A drain, swap or stuck-lease failure is better
+        reported with the Drain report form.
+
+  - type: input
+    id: version
+    attributes:
+      label: Berth version
+      description: Output of `berth version`
+      placeholder: v0.6.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - Windows
+    validations:
+      required: true
+
+  - type: dropdown
+    id: gpu-vendor
+    attributes:
+      label: GPU vendor
+      options:
+        - NVIDIA
+        - AMD
+    validations:
+      required: true
+
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you ran and what Berth did.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What you expected instead, and why.
+    validations:
+      required: true
+
+  - type: textarea
+    id: status
+    attributes:
+      label: berth status output
+      description: Output of `berth status --format json`, pasted whole.
+      render: json
+    validations:
+      required: false
+
+  - type: textarea
+    id: events
+    attributes:
+      label: Events around the problem
+      description: Output of `berth events` from before and after the problem.
+      render: text
+    validations:
+      required: false

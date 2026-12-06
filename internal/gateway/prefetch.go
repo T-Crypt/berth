@@ -19,19 +19,54 @@ import (
 	"github.com/T-Crypt/berth/internal/pagecache"
 )
 
+// prefetchPressurePct is the PSI memory "full avg10" at which a prefetch
+// does not start, or stops between files: the percent of the last 10 s in
+// which every task stalled on memory. A box without PSI (Windows, an old
+// kernel) reports nothing and never crosses it.
+const prefetchPressurePct = 10.0
+
 // prefetch asks the kernel to read the engine's files into the page cache.
 // It is all the engine's `prefetch` config does: no part of a start waits
 // for it, and no part of a start fails because of it. A file that cannot be
 // asked for is named in a WARN and passed over: a model the operator moved
 // is one line in the journal, not a reason to refuse a request.
+//
+// A prefetch reads tens of GiB, and a parked engine may hold anonymous RAM
+// while the handoff waits. On a machine short of RAM those reads add
+// reclaim work, so a prefetch waits when the files do not fit above the
+// gateway's headroom floor, or when the machine is already stalling on
+// memory. A box that reports neither keeps the old behavior and warms.
 func (g *Gateway) prefetch(e *config.Engine) {
 	files, bytes := prefetchFiles(e.Prefetch)
 	if len(files) == 0 {
 		return
 	}
+	avail, hasAvail := g.memAvailable()
+	pct, hasPressure := g.memPressure()
+	floor := g.headroomFloor()
+	switch {
+	case hasAvail && (avail < bytes || avail-bytes < floor):
+		g.log().Info("gateway prefetch skipped under memory pressure",
+			"engine", e.Name, "reason", "low_ram", "files", len(files),
+			"bytes", bytes, "mem_available", avail, "floor", floor)
+		return
+	case hasPressure && pct > prefetchPressurePct:
+		g.log().Info("gateway prefetch skipped under memory pressure",
+			"engine", e.Name, "reason", "memory_pressure", "files", len(files),
+			"bytes", bytes, "full_avg10", pct)
+		return
+	}
 	g.log().Info("gateway prefetching engine files", "engine", e.Name, "files", len(files), "bytes", bytes)
 	ask := g.prefetcher()
-	for _, f := range files {
+	for i, f := range files {
+		if i > 0 {
+			if p, ok := g.memPressure(); ok && p > prefetchPressurePct {
+				g.log().Info("gateway prefetch stopped under memory pressure",
+					"engine", e.Name, "reason", "memory_pressure",
+					"full_avg10", p, "asked", i, "files", len(files))
+				return
+			}
+		}
 		err := ask(f)
 		if err == nil {
 			continue

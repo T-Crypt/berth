@@ -63,3 +63,21 @@ func TestBearer(t *testing.T) {
 		t.Error("an empty key matched")
 	}
 }
+
+func TestXAPIKey(t *testing.T) {
+	const key = "berth-0123456789abcdef"
+	for h, want := range map[string]bool{
+		key:              true,
+		" " + key + "\n": true,
+		"Bearer " + key:  false,
+		key + "x":        false,
+		"":               false,
+	} {
+		if XAPIKey(h, key) != want {
+			t.Errorf("XAPIKey(%q) = %v, want %v", h, !want, want)
+		}
+	}
+	if XAPIKey(key, "") {
+		t.Error("an empty key matched")
+	}
+}

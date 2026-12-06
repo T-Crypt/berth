@@ -112,6 +112,9 @@ func runArgv(o runner.Options) []string {
 	if o.Switched {
 		args = append(args, "--switched")
 	}
+	if o.Front != "" {
+		args = append(args, "--front", o.Front)
+	}
 	if o.DrainPost != "" {
 		args = append(args, "--drain-post", o.DrainPost)
 	}

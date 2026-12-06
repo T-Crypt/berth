@@ -315,13 +315,6 @@ func Run(o Options) int {
 	}
 	defer runs.Remove(dir, cmd.Process.Pid)
 
-	if conn != nil {
-		_ = conn.Send(proto.Msg{Op: proto.OpAttach, PID: cmd.Process.Pid})
-	}
-	if o.Checkpoint {
-		o.Park = checkpointPark(o, cmd.Process.Pid, say)
-	}
-
 	done := make(chan struct{})
 
 	var cid containerRef
@@ -333,7 +326,19 @@ func Run(o Options) int {
 	if conn != nil {
 		line.startTurn()
 	}
-	go forwardSignals(cmd, done, func() bool { return o.Checkpoint && line.isParked() }, line.askStop)
+	// A stop signal is forwarded from the moment the engine runs, and the
+	// attach that makes the lease stoppable goes out only once the handler
+	// is installed: a stop can never reach an attached lease the wrapper
+	// does not yet answer.
+	signalsReady := make(chan struct{})
+	go forwardSignals(cmd, done, func() bool { return o.Checkpoint && line.isParked() }, line.askStop, signalsReady)
+	<-signalsReady
+	if conn != nil {
+		_ = conn.Send(proto.Msg{Op: proto.OpAttach, PID: cmd.Process.Pid})
+	}
+	if o.Checkpoint {
+		o.Park = checkpointPark(o, cmd.Process.Pid, say)
+	}
 
 	// A container engine resolves its containers to their full IDs and names
 	// them on the lease, so the broker attributes the engine's GPU processes
@@ -955,10 +960,13 @@ func ExitCode(cmd *exec.Cmd, err error) int { return exitCode(cmd, err) }
 // instead: its CUDA calls block until a restore, so its own shutdown never
 // finishes, and the supervisor kills this wrapper before a grace would end.
 // asked records each one as a stop on purpose.
-func forwardSignals(cmd *exec.Cmd, done <-chan struct{}, locked func() bool, asked func()) {
+func forwardSignals(cmd *exec.Cmd, done <-chan struct{}, locked func() bool, asked func(), ready chan<- struct{}) {
 	ch := make(chan os.Signal, 4)
 	signal.Notify(ch, stopSignals...)
 	defer signal.Stop(ch)
+	if ready != nil {
+		close(ready)
+	}
 	for {
 		select {
 		case <-done:
@@ -1062,15 +1070,16 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 			return
 		}
 	}
-	// KV snapshots ride the boundary: with nothing generating, the idle
-	// slots save their prompt caches, before the park step or anything
-	// stops the engine. A failure here never changes the stop ladder.
-	kvSave(o, done, say)
 	// The park step sits after the boundary, before anything stops the
 	// engine: on admission the weights move to RAM, the lease is held
-	// parked, and the stop ladder never runs.
+	// parked, and the stop ladder never runs. A park writes no snapshot:
+	// a checkpoint or a llama.cpp-style offload keeps the prompt cache in
+	// RAM. vLLM's level-1 sleep discards its KV, but kvSave reads only
+	// llama.cpp /slots, so a vLLM engine never had a snapshot to lose.
 	if o.Park != nil || o.Hook {
 		if line.isParked() && o.Checkpoint {
+			// A checkpointed engine cannot shut down while its CUDA calls
+			// are locked, so it cannot answer a slot save either.
 			say("killing checkpointed %s: it cannot shut down while its CUDA calls are locked", o.Engine)
 			line.askStop()
 			kill(cmd)
@@ -1082,7 +1091,11 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 			return
 		}
 	}
-	// From here every step ends the engine.
+	// From here every step ends the engine, so the idle slots save their
+	// prompt caches first. A parked engine that is about to stop still
+	// serves its HTTP API unless it is checkpointed (handled above). A
+	// failure here never changes the stop ladder.
+	kvSave(o, done, say)
 	line.askStop()
 	if o.DrainPost != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -25,13 +25,15 @@
   minimum. It is missing when nothing was measured. `Retry-After` is then the larger of that
   estimate and 30 s. A streaming request gets the same error as an SSE event, without these
   headers.
-- **API key.** Bearer token on every route; `berth key` prints it (created on first use, mode
-  600). Loopback only; browser origins and non-loopback Host names are refused.
+- **API key.** Bearer token or Anthropic-style `x-api-key` on every route; `berth key` prints it
+  (created on first use, mode 600). Loopback only; browser origins and non-loopback Host names are
+  refused.
 
 The node key authenticates the client to the gateway and stays there. A proxied request carries the
 engine's own key when its entry has one (`api_key_env` or `api_key_file`), and no `Authorization`
-when it has none. A credential that will not resolve (an unset variable, an unreadable file) sends
-no `Authorization` and logs one WARN line that names the engine and the error, never the key.
+or `x-api-key` when it has none. A credential that will not resolve (an unset variable, an
+unreadable file) sends no `Authorization` and logs one WARN line that names the engine and the
+error, never the key.
 
 ## Switch engines by naming a model
 
@@ -60,6 +62,14 @@ never has the secret written into its config:
 
 ```json
 { "baseUrl": "http://127.0.0.1:9799/v1", "apiKey": "!berth key" }
+```
+
+Claude Code talks to the same port without translation: it sends the key in `x-api-key`, and the
+gateway passes `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses` to the engine
+unchanged.
+
+```sh
+ANTHROPIC_BASE_URL=http://127.0.0.1:9799 ANTHROPIC_API_KEY=$(berth key) claude
 ```
 
 For each request the gateway:
@@ -191,9 +201,11 @@ then `data: [DONE]`. Non-streaming requests are unchanged; if a client drops a l
 wait, raise its read timeout or make the request streamed. `GET /v1/berth/wait?model=NAME` blocks
 until the engine answers (a failed start is the same 503), so a harness can pre-warm before its
 first real request. The gateway serves `/v1/chat/completions`,
-`/v1/completions`, `/v1/embeddings` and a merged `/v1/models`, plus the ComfyUI surface: `POST /prompt`
+`/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`
+and a merged `/v1/models`, plus the ComfyUI surface: `POST /prompt`
 queues a workflow (starting ComfyUI under a lease when it is down, holding the request until its `/queue`
-answers), while `/ws`, `/queue`, `/history/`, `/view` and `/upload/` proxy to a running ComfyUI. Every route
+answers), while `/ws`, `/queue`, `/system_stats`, `/object_info`, `/history/`, `/view` and `/upload/`
+proxy to a running ComfyUI. Every route
 needs the key. The gateway listens
 on loopback only, refuses a Host that is not a loopback name (DNS rebinding) and refuses any request that
 carries a browser `Origin`, so a web page cannot start an engine. ComfyUI already hands off at a job boundary under a lease (`--drain-comfyui`); a drain first unloads its models via `POST /free`, and `--keep-comfyui-up` leaves the server on its port for OpenWebUI instead of stopping it.
@@ -772,6 +784,29 @@ pressure  = 10         # PSI "some avg10" that stops one parked copy (default 10
     --park checkpoint --front 127.0.0.1:${PORT} --
     ninfer-serve --host 127.0.0.1 --port {{BERTH_PORT}} ...
   ```
+
+  An engine the gateway starts gets the same door from its entry:
+
+  ```toml
+  [[engine]]
+  name    = "NInfer-27B"
+  type    = "llamacpp"
+  url     = "http://127.0.0.1:20000"   # read as the front
+  serves  = ["NInfer-27B"]
+  park    = "checkpoint"
+  front   = "127.0.0.1:20000"
+  start   = ["ninfer-serve", "--host", "127.0.0.1", "--port", "{{BERTH_PORT}}"]
+  ```
+
+  `front` must be a loopback host:port, it needs `park = "checkpoint"`, and
+  `start` must carry `{{BERTH_PORT}}` where the engine's port goes. The
+  gateway proxies to the front and resumes a parked lease before it
+  forwards. Its engine reader and probes also read the front, so a `url`
+  that differs is replaced by `http://front`. `berth run --front` still wins
+  over the entry. `front` is refused on a `type = "comfyui"` entry: its
+  `/ws` stays open for the browser session, so a drain never closes the
+  door, and its `/system_stats` and `/object_info` reads do not wake a
+  parked engine.
 
   On an RTX 4090 the restore of a 23.1 GB NInfer takes 3.3 s, where a reload
   takes 14 s; for a llama-server that loads from the page cache in 5 s the
