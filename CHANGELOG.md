@@ -12,12 +12,16 @@ has a matching GitHub release whose body comes from its section below.
   anyone. A screenshot script or a launcher probe that runs for a few seconds no longer takes the
   card from its holder. (#337)
 
+### Changed
+
+- A drain for a strictly higher-priority request now waits at most 2 minutes for the holder's request boundary,
+  then stops the engine through the normal ladder (drain URL, SIGTERM, SIGKILL). Before, a batch job that kept its
+  engine busy held the card until the waiter's `--wait` ran out. A batch request or ComfyUI job still running after
+  2 minutes is cut off. To keep the old behavior, set `preempt_after = "0s"` under `[priority]`. Equal-priority
+  drains, holds, pinned leases and trainings get no ceiling, and `min_turn` still protects a holder first.
+
 ### Fixed
 
-- A higher-priority request no longer waits forever behind a batch holder that never reaches a request boundary.
-  Its drain now carries `[priority] preempt_after` (default `2m`, `0` or a negative value turns it off), and the
-  runner stops the engine through the normal ladder once that ceiling passes. Equal-priority drains, holds, pinned
-  leases and trainings get no ceiling.
 - A headless `gamescope --backend headless`, the way a capture or CI harness runs it, no longer
   holds the card through the built-in gamescope claim. (#337)
 - A berthd that restarts now sees a live `berth run` or `berth train` engine, even when its wrapper
