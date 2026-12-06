@@ -131,6 +131,11 @@ type Config struct {
 	// higher-priority waiter: after it the runner stops the engine instead
 	// of waiting for an idle slot. 0 = no ceiling.
 	PreemptAfter time.Duration
+	// AgeAfter decides when a batch waiter ranks as interactive: 0 is
+	// automatic (max(10 minutes, 4 times its engine's measured start)), a
+	// negative value turns aging off, and a positive value is the fixed
+	// limit.
+	AgeAfter time.Duration
 	// UsageFile keeps the card-hours per engine across restarts; "" = memory only.
 	UsageFile string
 	// FootprintFile keeps the VRAM footprints measured per engine across
@@ -355,6 +360,10 @@ type lease struct {
 	// bumpedN is set by berth queue bump: within its priority class the
 	// latest bump goes first, ahead of every waiter never bumped.
 	bumpedN uint64
+	// aged is set once a batch waiter has waited past its aging limit:
+	// from then on it ranks as interactive, for ordering and for drain
+	// decisions, while it waits. A holder keeps its own class.
+	aged bool
 	// drainMax is the ceiling last sent in this lease's Drain: 0 means the
 	// runner waits at its boundary with no limit. A higher-priority waiter
 	// that arrives during the drain replaces a looser ceiling.
@@ -439,6 +448,65 @@ func (l *lease) awaitingGrant() bool {
 // an order among leases).
 func (l *lease) inTurn(now time.Time) bool {
 	return l.minTurn > 0 && !l.unused && now.Sub(l.granted) < l.minTurn
+}
+
+// effectivePrio is the class a waiter ranks by: a batch waiter that waited
+// past its aging limit ranks as interactive, so a stream of later
+// interactive requests cannot starve it. It never lifts a waiter over
+// foreground or hold, and it does not change the class a granted holder
+// keeps.
+func (l *lease) effectivePrio() Priority {
+	if l.aged && l.prio == Batch {
+		return Interactive
+	}
+	return l.prio
+}
+
+// defaultAgeAfter is how long a batch waiter waits before it ranks as
+// interactive when Berth has not measured its engine's start.
+const defaultAgeAfter = 10 * time.Minute
+
+// ageLimit is how long w waits before it ages: 0 when aging is off, the
+// fixed AgeAfter when set, and otherwise max(10 minutes, four of its
+// engine's measured starts). A job whose own load takes long is not
+// promoted before it could ever have loaded.
+func (b *Broker) ageLimit(w *lease) time.Duration {
+	switch {
+	case b.cfg.AgeAfter < 0:
+		return 0
+	case b.cfg.AgeAfter > 0:
+		return b.cfg.AgeAfter
+	}
+	if b.cfg.SwapCost != nil {
+		if es := b.cfg.SwapCost.Estimate(w.key(), b.startTier(w)); es.Known {
+			if d := 4 * es.Took; d > defaultAgeAfter {
+				return d
+			}
+		}
+	}
+	return defaultAgeAfter
+}
+
+// ageWaiters promotes every batch waiter whose wait has reached its aging
+// limit, once, and says so in the event stream. Called with b.mu held.
+func (b *Broker) ageWaiters(now time.Time) {
+	for _, w := range b.queue {
+		if w.aged || w.prio != Batch || !w.window.Contains(now) {
+			continue
+		}
+		limit := b.ageLimit(w)
+		if limit <= 0 {
+			continue
+		}
+		waited := now.Sub(w.arrived)
+		if waited < limit {
+			continue
+		}
+		w.aged = true
+		detail := fmt.Sprintf("batch waiter aged %s; ranked as interactive", waited.Round(time.Second))
+		b.emit(proto.Event{Kind: proto.EvPromoted, Lease: w.id, Engine: w.engine, Detail: detail})
+		b.log.Info("aged batch waiter", "lease", w.id, "engine", w.engine, "waited", waited.Round(time.Second))
+	}
 }
 
 // noteServed reads whether each active lease's engine serves, for the
@@ -1189,6 +1257,7 @@ func (b *Broker) allowed(name string) bool {
 // blocked waiter jumps it, so a big request is not starved by small ones.
 func (b *Broker) schedule(now time.Time) {
 	b.applyBookings(now)
+	b.ageWaiters(now)
 	if b.cardState != "" {
 		// The card does not serve the node, so nothing new is granted, and
 		// every waiter reads the same reason. The VFIO hold itself keeps
@@ -1215,8 +1284,8 @@ func (b *Broker) schedule(now time.Time) {
 	for _, w := range later {
 		b.setWait(w, fmt.Sprintf("outside its window %s; opens in %s", w.window, opensIn(w.window.Opens(now))))
 	}
-	for len(b.queue) > 0 {
-		w := b.queue[0]
+	for i := 0; i < len(b.queue); {
+		w := b.queue[i]
 		// A fresh daemon does not yet know what engines that ran under the
 		// last one hold; granting now could put a second engine on a card
 		// that is already full. The Tick after the window lifts this.
@@ -1236,7 +1305,8 @@ func (b *Broker) schedule(now time.Time) {
 			// nothing until every card fits; its gang grants them all
 			// at once. Until then it keeps its place at the head.
 			b.setWait(w, fmt.Sprintf("fits on %s; waiting for its other cards", b.cfg.Card))
-			b.notifyWait(b.queue[1:], fmt.Sprintf("next in line: %s waits for its other cards", w.engine))
+			others := slices.DeleteFunc(slices.Clone(b.queue), func(q *lease) bool { return q == w })
+			b.notifyWait(others, fmt.Sprintf("next in line: %s waits for its other cards", w.engine))
 			w.gang.poke()
 			return
 		}
@@ -1244,8 +1314,15 @@ func (b *Broker) schedule(now time.Time) {
 			b.grant(w, now)
 			continue
 		}
-		if !ok {
-			b.tightenDraining(w)
+		b.tightenDraining(w)
+		if w.aged && len(victims) == 0 {
+			// An aged batch waiter can reach a head no drain helps: a
+			// foreground, hold, pinned or training holder blocks it, or
+			// nothing it drains would fit it. Aging changes the order
+			// only, so a waiter behind it that does fit still runs.
+			b.setWait(w, reason)
+			i++
+			continue
 		}
 		for _, v := range victims {
 			var maxWait time.Duration
@@ -1386,8 +1463,8 @@ func (b *Broker) sortQueue() {
 		if ri, rj := b.inRun(b.queue[i], now), b.inRun(b.queue[j], now); ri != rj {
 			return ri
 		}
-		if b.queue[i].prio != b.queue[j].prio {
-			return b.queue[i].prio > b.queue[j].prio
+		if pi, pj := b.queue[i].effectivePrio(), b.queue[j].effectivePrio(); pi != pj {
+			return pi > pj
 		}
 		if b.queue[i].bumpedN != b.queue[j].bumpedN {
 			return b.queue[i].bumpedN > b.queue[j].bumpedN
@@ -1589,10 +1666,11 @@ func (c cardBudget) avail() uint64   { return sat(c.ceiling(), c.held) }
 // evaluate decides whether w fits now. If not, it returns why and which
 // holders to drain; no victims means draining would not help, so w waits.
 func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
-	if b.cordoned && w.prio != Hold {
+	wp := w.effectivePrio()
+	if b.cordoned && wp != Hold {
 		return false, "the card is cordoned; berth uncordon lets new work in", nil
 	}
-	if d, ok := proto.BookingAt(b.bookings, proto.BookDown, "", now); ok && w.prio != Hold && !w.training {
+	if d, ok := proto.BookingAt(b.bookings, proto.BookDown, "", now); ok && wp != Hold && !w.training {
 		return false, downWhy(d), nil
 	}
 	if !w.window.Contains(now) {
@@ -1663,21 +1741,21 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 			// for it to become parked (or fall back to a drain); evicting
 			// it mid-park would throw the park away.
 			pending = append(pending, h)
-		case h.pinned || h.prio > w.prio, w.prio != Hold && b.inRun(h, now) && !b.inRun(w, now):
+		case h.pinned || h.prio > wp, wp != Hold && b.inRun(h, now) && !b.inRun(w, now):
 			blockers = append(blockers, h)
-		case w.prio != Hold && h.inTurn(now):
+		case wp != Hold && h.inTurn(now):
 			// A minimum turn: the holder keeps the card until its turn
 			// ends, whatever the waiter's priority; only a hold (a game,
 			// a call, the operator's own berth hold) takes it out before.
 			kept = append(kept, h)
 			keptWhy = h.turnWhy(now)
 			continue
-		case w.prio != Hold && b.inBatch(h, w):
+		case wp != Hold && b.inBatch(h, w):
 			k, bt := b.batchOf(h)
 			kept = append(kept, h)
 			keptWhy = batchWhy(k, bt)
 			continue
-		case h.prio == w.prio:
+		case h.prio == wp:
 			// A tie is the holder's, unless it is the waiter's booked turn.
 			if keep, why := b.keeps(h, w, now); keep && (!b.inRun(w, now) || b.inRun(h, now)) {
 				kept, keptWhy = append(kept, h), why
