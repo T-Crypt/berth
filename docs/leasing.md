@@ -70,7 +70,15 @@
   [priority]
   order = ["llama-swap", "strata", "comfyui"]  # first is best; omit to rank by use
   juggle_window = "15s"                        # a negative value turns it off
+  preempt_after = "2m"                         # a higher-priority drain wait; "0s" turns it off
   ```
+
+  A strictly higher-priority waiter does not wait forever on a holder that
+  never reaches a request boundary. Its drain carries `preempt_after` (default
+  `2m`): after that long the holder's runner stops the engine through the
+  normal ladder instead of the boundary. Equal-priority drains, holds, pinned
+  leases and trainings get no ceiling. See
+  [the drain boundary](gateway.md#drain-a-server-at-its-request-boundary).
 
   Without an `order`, the engine with the most hours on the card through Berth over the last
   7 days ranks first (kept in `~/.local/state/berth/usage.json`); a tie leaves the holder in
@@ -247,7 +255,8 @@ maintenance or before a VM takes it. Name the card by its name or its PCI addres
 
 - **A batch lease yields.** `berth run --priority batch` waits for the card and hands it back to any request that
   asks, at the drain boundary. A batch job makes progress while you are not asking for the card, and never cuts you
-  off.
+  off. A higher-priority request that waits more than `preempt_after` (default `2m`) ends the boundary anyway, so a
+  batch job that never idles cannot hold the card.
 - **A background engine waits for a free card.** `background = true` on an engine entry has the gateway start it
   once the card has been free for `idle_after`. Read
   [Run an engine whenever the card is free](gateway.md#run-an-engine-whenever-the-card-is-free).

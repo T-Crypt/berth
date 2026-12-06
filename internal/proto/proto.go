@@ -228,8 +228,12 @@ type Msg struct {
 	// OpParkMode: the parking switch, asked (true = off) and answered.
 	ParkOff *bool `json:"park_off,omitempty"`
 	// OpCordon, OpUncordon: Cards is the reply, the cards' names.
-	Cards    []string  `json:"cards,omitempty"`
-	Reason   string    `json:"reason,omitempty"`
+	Cards  []string `json:"cards,omitempty"`
+	Reason string   `json:"reason,omitempty"`
+	// MaxWaitS is an OpDrain's ceiling, in seconds, on the boundary wait
+	// when a strictly higher-priority waiter preempts the holder; 0 = no
+	// ceiling, so the wait lasts as long as the boundary stays busy.
+	MaxWaitS float64   `json:"max_wait_s,omitempty"`
 	Status   *Status   `json:"status,omitempty"`
 	Since    uint64    `json:"since,omitempty"` // OpEvents: only events with a higher Seq
 	Watch    bool      `json:"watch,omitempty"` // OpEvents: keep streaming

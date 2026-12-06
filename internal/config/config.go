@@ -473,6 +473,24 @@ type PriorityConfig struct {
 	// JuggleWindow: default 15s; "0s" keeps the default, a negative value
 	// turns juggle handling off (last switch always wins).
 	JuggleWindow Duration `toml:"juggle_window" json:"juggle_window" yaml:"juggle_window"`
+	// PreemptAfter bounds the wait at a request boundary when a strictly
+	// higher-priority waiter drains a holder: a batch job that never idles
+	// cannot keep the card. Default 2m. A pointer, so a missing key takes
+	// the default while an explicit 0 or a negative value turns the ceiling
+	// off.
+	PreemptAfter *Duration `toml:"preempt_after,omitempty" json:"preempt_after,omitempty" yaml:"preempt_after,omitempty"`
+}
+
+// PreemptCeiling is the resolved boundary ceiling for a higher-priority
+// preempt: the default when the key is missing, 0 when it is off.
+func (c *Config) PreemptCeiling() time.Duration {
+	if c.Priority.PreemptAfter == nil {
+		return DefaultPreemptAfter
+	}
+	if c.Priority.PreemptAfter.Duration <= 0 {
+		return 0
+	}
+	return c.Priority.PreemptAfter.Duration
 }
 
 // AlertsConfig is the threshold table the node evaluates on its sample cycle.

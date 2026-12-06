@@ -23,6 +23,9 @@ const (
 	DefaultEvery        = 5 * time.Second
 	DefaultJuggleWindow = 15 * time.Second
 	DefaultClearPolls   = 3
+	// DefaultPreemptAfter bounds a drain for a strictly higher-priority
+	// waiter at a busy request boundary.
+	DefaultPreemptAfter = 2 * time.Minute
 )
 
 // PortPlaceholder is where an engine behind a front takes the port the run
@@ -55,6 +58,13 @@ func Resolve(c Config) Config {
 	// (juggle handling off) and survives Resolve.
 	if c.Priority.JuggleWindow.Duration == 0 {
 		c.Priority.JuggleWindow.Duration = DefaultJuggleWindow
+	}
+	// A missing ceiling is the default; an explicit 0 or a negative value
+	// is a decision (off) and survives, because the pointer keeps it apart
+	// from a missing key.
+	if c.Priority.PreemptAfter == nil {
+		d := Duration{DefaultPreemptAfter}
+		c.Priority.PreemptAfter = &d
 	}
 	if c.Park.TTL.Duration == 0 {
 		c.Park.TTL.Duration = DefaultParkTTL

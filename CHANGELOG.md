@@ -14,6 +14,16 @@ has a matching GitHub release whose body comes from its section below.
   the gateway resumes the parked lease before it forwards. `front` is refused on a `type =
   "comfyui"` entry.
 
+### Changed
+
+- A drain for a strictly higher-priority request now waits at most 2 minutes for the holder's request boundary,
+  then stops the engine through the normal ladder (drain URL, SIGTERM, SIGKILL). Before, a batch job that kept its
+  engine busy held the card until the waiter's `--wait` ran out. A batch request or ComfyUI job still running after
+  2 minutes is cut off. To keep the old behavior, set `preempt_after = "0s"` under `[priority]`. Equal-priority
+  drains, holds, pinned leases and trainings get no ceiling, and `min_turn` still protects a holder first. A
+  ceiling that arrives while a drain already runs (a window closed, or an equal-priority handoff started it)
+  tightens that drain in place, measured from the start of its boundary wait, instead of being lost.
+
 ### Fixed
 
 - A drain no longer writes KV snapshots to disk before it parks. A park keeps the engine's KV in RAM, so the

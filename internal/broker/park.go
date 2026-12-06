@@ -353,7 +353,7 @@ func (b *Broker) parkingTick(key string, l *lease, now time.Time, read uint64) {
 		l.state = draining
 		msg := "park did not free the card"
 		select {
-		case l.drainCh <- msg:
+		case l.drainCh <- Drain{Reason: msg}:
 		default:
 		}
 		b.log.Warn("park did not free the card", "lease", key, "engine", l.engine, "holding", holding(l))
@@ -428,7 +428,7 @@ func (b *Broker) evictParked(now time.Time) {
 func (b *Broker) evict(l *lease, why string) {
 	l.state = draining
 	select {
-	case l.drainCh <- "evicted: " + why:
+	case l.drainCh <- Drain{Reason: "evicted: " + why}:
 	default:
 	}
 	b.log.Warn("evicting a parked engine", "lease", l.id, "engine", l.engine, "why", why)

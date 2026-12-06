@@ -127,6 +127,10 @@ type Config struct {
 	// JuggleWindow: an equal-priority drain of a holder granted less than
 	// this ago is a juggle, decided by rank. 0 = DefaultJuggleWindow; < 0 = off.
 	JuggleWindow time.Duration
+	// PreemptAfter bounds the boundary wait of a drain for a strictly
+	// higher-priority waiter: after it the runner stops the engine instead
+	// of waiting for an idle slot. 0 = no ceiling.
+	PreemptAfter time.Duration
 	// UsageFile keeps the card-hours per engine across restarts; "" = memory only.
 	UsageFile string
 	// FootprintFile keeps the VRAM footprints measured per engine across
@@ -351,6 +355,10 @@ type lease struct {
 	// bumpedN is set by berth queue bump: within its priority class the
 	// latest bump goes first, ahead of every waiter never bumped.
 	bumpedN uint64
+	// drainMax is the ceiling last sent in this lease's Drain: 0 means the
+	// runner waits at its boundary with no limit. A higher-priority waiter
+	// that arrives during the drain replaces a looser ceiling.
+	drainMax time.Duration
 	// parkedAt is when the lease became parked; parkedCall is when the
 	// runner said its park call was done (the parked transition waits for
 	// a later card read). resumed marks a waiting lease that came from
@@ -388,7 +396,7 @@ type lease struct {
 
 	grantCh  chan struct{}
 	resumeCh chan struct{}
-	drainCh  chan string
+	drainCh  chan Drain
 	waitCh   chan string
 	yieldCh  chan time.Duration // Yield; only the newest is kept
 	// lendAsk and returnAsk are the asks the broker made and this lease's
@@ -481,7 +489,7 @@ func newLease(id string, r Request, now time.Time) *lease {
 		arrived:      now,
 		grantCh:      make(chan struct{}),
 		resumeCh:     make(chan struct{}, 1),
-		drainCh:      make(chan string, 1),
+		drainCh:      make(chan Drain, 1),
 		waitCh:       make(chan string, 8),
 		yieldCh:      make(chan time.Duration, 1),
 		lendSig:      make(chan struct{}, 1),
@@ -1236,31 +1244,90 @@ func (b *Broker) schedule(now time.Time) {
 			b.grant(w, now)
 			continue
 		}
+		if !ok {
+			b.tightenDraining(w)
+		}
 		for _, v := range victims {
-			b.drain(v, fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio))
+			var maxWait time.Duration
+			if b.cfg.PreemptAfter > 0 && w.prio > v.prio {
+				maxWait = b.cfg.PreemptAfter
+			}
+			b.drain(v, fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio), maxWait)
 		}
 		b.notifyWait(b.queue, reason)
 		return
 	}
 }
 
+// Drain is a request to give the card back. Reason is what the holder and
+// the event stream read: the waiter that needs the card, or the window that
+// closed. MaxWait, when positive, bounds the runner's wait at a request
+// boundary: the broker sets it only when a strictly higher-priority waiter
+// preempts the holder, so a batch job that never idles cannot keep the card.
+type Drain struct {
+	Reason  string
+	MaxWait time.Duration
+}
+
+func (d Drain) String() string { return d.Reason }
+
 // drain asks a holder to give the card back: its runner hears OpDrain with
 // why and stops the engine at the boundary it names (a slot, a job), never
 // mid-request. why is what the holder and the event stream read, so it names
 // what asked: the waiter that needs the card, or the window that closed.
+// maxWait bounds the boundary wait; 0 leaves it to the runner's drain_max.
 // Called with b.mu held.
-func (b *Broker) drain(l *lease, why string) {
+func (b *Broker) drain(l *lease, why string, maxWait time.Duration) {
 	l.state = draining
+	l.drainMax = maxWait
 	// Its memory goes with the drain: an open lend is dropped, and
 	// never asked back, since the borrower still holds it (rule 2).
 	b.clearLend(l, "it is draining")
-	select {
-	case l.drainCh <- why:
-	default:
-	}
+	l.sendDrain(Drain{Reason: why, MaxWait: maxWait})
 	b.log.Info("draining", "lease", l.id, "engine", l.engine, "why", why)
 	b.counters.Drains++
 	b.emit(proto.Event{Kind: proto.EvDraining, Lease: l.id, Engine: l.engine, Detail: why})
+}
+
+// tightenDraining sends a tighter ceiling to every holder already draining
+// for a waiter w of a strictly higher class. A drain that started without a
+// ceiling (a closed window, an equal-priority handoff) would otherwise wait
+// at its boundary forever. The drain is not started again: only its ceiling
+// changes, so the event stream and the drain count keep their first entry.
+// Called with b.mu held.
+func (b *Broker) tightenDraining(w *lease) {
+	if b.cfg.PreemptAfter <= 0 {
+		return
+	}
+	for _, h := range b.holders() {
+		if h == w || h.state != draining || w.prio <= h.prio {
+			continue
+		}
+		if h.drainMax > 0 && h.drainMax <= b.cfg.PreemptAfter {
+			continue
+		}
+		h.drainMax = b.cfg.PreemptAfter
+		h.sendDrain(Drain{Reason: fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio), MaxWait: b.cfg.PreemptAfter})
+		b.log.Info("tightened a drain ceiling", "lease", h.id, "engine", h.engine,
+			"ceiling", b.cfg.PreemptAfter, "why", w.engine)
+	}
+}
+
+// sendDrain hands the runner a Drain, replacing one it has not read yet so a
+// later, tighter ceiling is never dropped. A drain already read cannot be
+// taken back; the runner tightens the one it is running from the new one.
+// Called with b.mu held.
+func (l *lease) sendDrain(d Drain) {
+	select {
+	case l.drainCh <- d:
+		return
+	default:
+	}
+	select {
+	case <-l.drainCh:
+	default:
+	}
+	l.drainCh <- d
 }
 
 // grant gives the card to w, a waiter at the head of the queue. b.mu must be
@@ -1741,8 +1808,9 @@ type Lease struct {
 
 func (l *Lease) ID() string { return l.l.id }
 
-// Drains delivers the reason when the broker wants the berth back.
-func (l *Lease) Drains() <-chan string { return l.l.drainCh }
+// Drains delivers the reason when the broker wants the berth back, and the
+// boundary ceiling a higher-priority preempt puts on it.
+func (l *Lease) Drains() <-chan Drain { return l.l.drainCh }
 
 // Contested is how many bytes squatters held on the card at grant time.
 // Report-only means the grant still happens; it must not happen silently.

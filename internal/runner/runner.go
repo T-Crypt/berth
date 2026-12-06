@@ -101,8 +101,21 @@ type Options struct {
 	// processing slot, a running ComfyUI job) before it runs the normal
 	// stop ladder anyway: a wedged engine that keeps reporting busy holds
 	// the card without it. 0 = unbounded, the default, so a long
-	// generation is never cut off.
+	// generation is never cut off. A drain for a strictly higher-priority
+	// waiter also carries the broker's [priority] preempt_after ceiling;
+	// the shorter of the two ends the wait (see preempt).
 	DrainMax time.Duration
+	// preempt is the broker's ceiling on this drain, set from OpDrain's
+	// MaxWaitS only when a strictly higher-priority waiter preempts this
+	// holder. 0 = none. preemptFor is the waiter's reason, used in the
+	// line that says the ceiling ended the wait.
+	preempt    time.Duration
+	preemptFor string
+	// ceiling is the drain's ceiling shared with its running boundary: a
+	// later OpDrain for a higher-priority waiter tightens it in place, so
+	// the boundary and the front read the new limit from the start of
+	// their wait. nil means one built from preempt.
+	ceiling *drainCeiling
 	// KV snapshots (config kv_snapshots). On a drain, after the slot
 	// boundary and before the park step or anything stops the engine, the
 	// runner saves every idle slot's prompt cache into KVDir through the
@@ -340,27 +353,47 @@ func Run(o Options) int {
 	// without a drain under way and comes back when it ends.
 	drainTicket := make(chan struct{}, 1)
 	drainTicket <- struct{}{}
-	// A drain that arrives while one runs is kept, the newest only, and
-	// runs when the current one ends: a drain that parked the engine must
-	// still hear "berth stop" or "park did not free the card" sent during
-	// its park call.
+	// A drain that arrives while one runs with a ceiling tightens the
+	// running one in place: it does not start a second drain, and the
+	// boundary, the front and the stop ladder all read the new ceiling.
+	// A drain without a ceiling is kept, the newest only, and runs when
+	// the current one ends: a drain that parked the engine must still hear
+	// "berth stop" or "park did not free the card" sent during its park
+	// call.
 	var pendingMu sync.Mutex
 	var pending *queuedDrain
-	startDrain := func(opts Options, reason string) {
+	var running *drainCeiling
+	startDrain := func(opts Options, reason string, maxWait time.Duration) {
+		ceiling := newDrainCeiling(maxWait, reason)
 		select {
 		case <-drainTicket:
 		default:
 			pendingMu.Lock()
-			pending = &queuedDrain{opts, reason}
+			if maxWait > 0 && running != nil {
+				running.tighten(maxWait, reason)
+				pendingMu.Unlock()
+				return
+			}
+			pending = &queuedDrain{opts, reason, maxWait}
 			pendingMu.Unlock()
 			return
 		}
+		pendingMu.Lock()
+		running = ceiling
+		pendingMu.Unlock()
 		go func() {
 			defer func() { drainTicket <- struct{}{} }()
-			for next := (&queuedDrain{opts, reason}); next != nil; {
+			for next := (&queuedDrain{opts, reason, maxWait}); next != nil; {
+				next.opts.preempt = next.maxWait
+				next.opts.ceiling = ceiling
 				drain(next.opts, cmd, line, done, next.reason, say)
 				pendingMu.Lock()
 				next, pending = pending, nil
+				running = nil
+				if next != nil {
+					ceiling = newDrainCeiling(next.maxWait, next.reason)
+					running = ceiling
+				}
 				pendingMu.Unlock()
 				select {
 				case <-done:
@@ -381,7 +414,7 @@ func Run(o Options) int {
 					opts := o
 					// Completing a session ends it rather than parking its idle process.
 					opts.Park, opts.Hook = nil, false
-					startDrain(opts, "ComfyUI session complete")
+					startDrain(opts, "ComfyUI session complete", 0)
 				}
 				select {
 				case <-done:
@@ -409,7 +442,7 @@ func Run(o Options) int {
 				err := listen(conn, func(m proto.Msg) {
 					switch {
 					case m.Op == proto.OpDrain:
-						startDrain(o, m.Reason)
+						startDrain(o, m.Reason, time.Duration(m.MaxWaitS*float64(time.Second)))
 					case m.Op == proto.OpParkOK || m.Op == proto.OpRefused:
 						line.note(m)
 					case m.Op == proto.OpLend:
@@ -585,6 +618,58 @@ func jobBoundary(o Options, done <-chan struct{}, say func(string, ...any)) bool
 // says so, so the journal shows why the drain is taking.
 var drainProgressEvery = 60 * time.Second
 
+// drainCeiling is a drain's boundary ceiling, shared by the drain that
+// started it, the boundary waits it runs, and a later OpDrain that
+// tightens it. max 0 means no ceiling; why names the waiter for the line
+// that says the ceiling ended the wait. changed is closed on every
+// tighten, so a front's Sleep wakes and reads the new limit.
+type drainCeiling struct {
+	mu      sync.Mutex
+	max     time.Duration
+	why     string
+	changed chan struct{}
+}
+
+func newDrainCeiling(max time.Duration, why string) *drainCeiling {
+	return &drainCeiling{max: max, why: why, changed: make(chan struct{})}
+}
+
+// tighten lowers the ceiling. A ceiling that is absent or already tighter
+// is left alone.
+func (c *drainCeiling) tighten(max time.Duration, why string) {
+	if max <= 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.max > 0 && c.max <= max {
+		c.mu.Unlock()
+		return
+	}
+	c.max, c.why = max, why
+	close(c.changed)
+	c.changed = make(chan struct{})
+	c.mu.Unlock()
+}
+
+func (c *drainCeiling) get() (time.Duration, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.max, c.why
+}
+
+// Changed is closed when the ceiling tightens.
+func (c *drainCeiling) Changed() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changed
+}
+
+// Limit is the ceiling, 0 for none; it satisfies front.Ceiling.
+func (c *drainCeiling) Limit() time.Duration {
+	max, _ := c.get()
+	return max
+}
+
 // boundaryWait tracks a drain boundary that has to wait (a processing
 // slot, a running ComfyUI job, an unreadable queue): when the wait
 // started and what its reads showed. It says so once a minute and ends
@@ -592,11 +677,38 @@ var drainProgressEvery = 60 * time.Second
 type boundaryWait struct {
 	refuse   bool
 	engine   string
-	max      time.Duration // 0 = wait as long as it takes
+	max      time.Duration // drain_max; 0 = wait as long as it takes
+	ceiling  *drainCeiling // the broker's ceiling, read again on every tick; nil = none
+	because  string        // the ceiling's waiter, when none is given at the call
 	start    time.Time     // zero until the first note
 	last     time.Time     // when the last progress line was printed
 	progress string        // what the last read showed, in a progress line
 	stop     string        // ...and in the line that ends the wait
+}
+
+// waitMax is the shorter of drain_max and the ceiling, read at the time it
+// is called so a ceiling that tightened during the wait applies from the
+// wait's start. why is the ceiling's waiter, empty for a drain_max end.
+func (w *boundaryWait) waitMax() (time.Duration, string, bool) {
+	return boundaryMax(w.max, w.ceiling, w.because)
+}
+
+// boundaryMax is the shorter of a drain's own max and its shared ceiling.
+// ok is false when neither bounds the wait.
+func boundaryMax(max time.Duration, ceiling *drainCeiling, because string) (time.Duration, string, bool) {
+	why := ""
+	if ceiling != nil {
+		if m, y := ceiling.get(); m > 0 && (max <= 0 || m < max) {
+			max, why = m, y
+		}
+	}
+	if max <= 0 {
+		return 0, "", false
+	}
+	if why == "" {
+		why = because
+	}
+	return max, why, true
 }
 
 // note remembers what the boundary shows and starts the wait clock on
@@ -616,11 +728,14 @@ func (w *boundaryWait) tick(say func(string, ...any)) bool {
 	if w.start.IsZero() {
 		return false
 	}
-	if w.max > 0 && time.Since(w.start) >= w.max {
-		if w.refuse {
-			say("drain refused: %s still busy after %s (%s); keeps its lease", w.engine, w.max, w.stop)
-		} else {
-			say("%s still busy after %s (%s); draining anyway", w.engine, w.max, w.stop)
+	if max, why, ok := w.waitMax(); ok && time.Since(w.start) >= max {
+		switch {
+		case w.refuse:
+			say("drain refused: %s still busy after %s (%s); keeps its lease", w.engine, max, w.stop)
+		case why != "":
+			say("%s still busy after %s (%s); draining anyway for %s", w.engine, max, w.stop, why)
+		default:
+			say("%s still busy after %s (%s); draining anyway", w.engine, max, w.stop)
 		}
 		return true
 	}
@@ -662,7 +777,7 @@ func slotBoundaryAt(o Options, base string, done <-chan struct{}, say func(strin
 			max = 2 * time.Minute
 		}
 	}
-	wait := &boundaryWait{engine: o.Engine, max: max, refuse: o.FailClosed}
+	wait := &boundaryWait{engine: o.Engine, max: max, refuse: o.FailClosed, ceiling: o.ceiling, because: o.preemptFor}
 	n, err := slotsBusy(url, o.APIKey)
 	if err != nil {
 		if failOpen(err) {
@@ -874,8 +989,9 @@ func forwardSignals(cmd *exec.Cmd, done <-chan struct{}, locked func() bool, ask
 // gets Grace to work.
 // queuedDrain is a drain that arrived while another ran.
 type queuedDrain struct {
-	opts   Options
-	reason string
+	opts    Options
+	reason  string
+	maxWait time.Duration
 }
 
 // drainWait is how long a drain waits at its boundary: --drain-max, or
@@ -888,6 +1004,15 @@ func drainWait(o Options) time.Duration {
 }
 
 func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reason string, say func(string, ...any)) {
+	// A higher-priority preempt puts a ceiling on the boundary wait. The
+	// shorter of it and drain_max ends the wait; the normal ladder then
+	// stops the engine berth run started. A ceiling shared with the run is
+	// read at each boundary tick, so one that arrives mid-drain applies
+	// from the start of that wait.
+	if o.ceiling == nil && o.preempt > 0 {
+		o.ceiling = newDrainCeiling(o.preempt, reason)
+		o.preemptFor = reason
+	}
 	say("draining %s: %s", o.Engine, reason)
 	line.awaitWake(o.Engine, done, say)
 	if o.DrainComfyUI != "" {
@@ -924,8 +1049,14 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 		// waits for the ones in flight, as long as --drain-max allows. An
 		// engine whose request outlived that wait is never parked
 		// mid-request (docs/design.md, rule 3): this drain stops it.
-		if !o.front.Sleep(drainWait(o)) {
-			say("a request to %s outlived --drain-max %s; stopping it instead of parking it", o.Engine, o.DrainMax)
+		if !o.front.SleepCeiling(drainWait(o), o.ceiling) {
+			if max, why, ok := boundaryMax(o.DrainMax, o.ceiling, o.preemptFor); ok && why != "" {
+				say("a request to %s outlived the preempt ceiling %s (%s); stopping it instead of parking it", o.Engine, max, why)
+			} else if ok {
+				say("a request to %s outlived --drain-max %s; stopping it instead of parking it", o.Engine, max)
+			} else {
+				say("a request to %s outlived the boundary; stopping it instead of parking it", o.Engine)
+			}
 			o.Park, o.Hook = nil, false
 		}
 	case o.DrainSlots != "":

@@ -288,3 +288,28 @@ func TestEngineKindValidated(t *testing.T) {
 		t.Fatalf("stt rejected: %v", err)
 	}
 }
+
+// A missing preempt_after takes the default ceiling; an explicit zero turns
+// it off, because the pointer keeps the two apart.
+func TestPreemptAfterDefaultAndZero(t *testing.T) {
+	c := Resolve(Config{})
+	if got := c.PreemptCeiling(); got != DefaultPreemptAfter {
+		t.Errorf("default preempt ceiling = %s, want %s", got, DefaultPreemptAfter)
+	}
+
+	off, err := Load(write(t, "[priority]\npreempt_after = \"0s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := off.PreemptCeiling(); got != 0 {
+		t.Errorf("explicit 0 preempt ceiling = %s, want 0 (off)", got)
+	}
+
+	neg, err := Load(write(t, "[priority]\npreempt_after = \"-1s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := neg.PreemptCeiling(); got != 0 {
+		t.Errorf("negative preempt ceiling = %s, want 0 (off)", got)
+	}
+}

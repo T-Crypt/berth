@@ -605,6 +605,14 @@ passes it runs the normal stop ladder anyway and says so. With `--fail-closed`,
 it refuses the drain and keeps the child and lease instead. The same ceiling
 applies to a ComfyUI queue that will not empty.
 
+A strictly higher-priority waiter also sets a ceiling of its own. When a
+foreground request drains a batch job, the drain carries `[priority]
+preempt_after` (default `"2m"`, `"0s"` or a negative value turns it off).
+The shorter of `drain_max` and `preempt_after` ends the wait, so a batch job
+that never reaches an idle boundary cannot keep the card. The line that ends
+the wait names the waiter that needs it. Equal-priority drains, holds, pinned
+leases and trainings get no ceiling.
+
 Fail-closed also rejects missing or malformed slot states and unreadable queue states.
 Without an explicit `drain_max`, slot checks and continuously unreadable ComfyUI queues
 refuse after four times the run's grace interval. A readable busy ComfyUI queue still

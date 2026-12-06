@@ -110,7 +110,7 @@ func (b *Broker) closeForDowntime(now time.Time) {
 		}
 		switch l.state {
 		case active:
-			b.drain(l, downWhy(d))
+			b.drain(l, downWhy(d), 0)
 		case parked:
 			b.evict(l, downWhy(d))
 		}

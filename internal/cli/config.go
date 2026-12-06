@@ -207,7 +207,12 @@ func priorityBullet(c *Context, cfg config.Config) {
 	if cfg.Priority.JuggleWindow.Duration < 0 {
 		window = "off"
 	}
-	c.Bullet("Priority: %s, juggle window %s", rank, window)
+	preempt := cfg.PreemptCeiling()
+	preemptText := "off"
+	if preempt > 0 {
+		preemptText = preempt.String()
+	}
+	c.Bullet("Priority: %s, juggle window %s, preempt after %s", rank, window, preemptText)
 }
 
 func alertsBullet(c *Context, cfg config.Config) {
