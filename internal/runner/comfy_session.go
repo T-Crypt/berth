@@ -37,7 +37,7 @@ func (session *comfySession) wait(o Options, done <-chan struct{}, say func(stri
 	}
 	last := ""
 	idleAfter := o.ExitComfyUIIdleAfter
-	wait := &boundaryWait{engine: o.Engine, max: o.DrainMax, refuse: o.FailClosed, because: o.preemptFor}
+	wait := &boundaryWait{engine: o.Engine, max: o.DrainMax, refuse: o.FailClosed, ceiling: o.ceiling, because: o.preemptFor}
 	var queueBad, histBad time.Time
 	var idleNow bool
 	// Capture history before the first queue read, so work completed during

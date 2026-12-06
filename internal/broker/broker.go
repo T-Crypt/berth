@@ -364,6 +364,10 @@ type lease struct {
 	// from then on it ranks as interactive, for ordering and for drain
 	// decisions, while it waits. A holder keeps its own class.
 	aged bool
+	// drainMax is the ceiling last sent in this lease's Drain: 0 means the
+	// runner waits at its boundary with no limit. A higher-priority waiter
+	// that arrives during the drain replaces a looser ceiling.
+	drainMax time.Duration
 	// parkedAt is when the lease became parked; parkedCall is when the
 	// runner said its park call was done (the parked transition waits for
 	// a later card read). resumed marks a waiting lease that came from
@@ -1309,6 +1313,9 @@ func (b *Broker) schedule(now time.Time) {
 			b.grant(w, now)
 			continue
 		}
+		if !ok {
+			b.tightenDraining(w)
+		}
 		for _, v := range victims {
 			var maxWait time.Duration
 			if b.cfg.PreemptAfter > 0 && w.effectivePrio() > v.prio {
@@ -1341,16 +1348,55 @@ func (d Drain) String() string { return d.Reason }
 // Called with b.mu held.
 func (b *Broker) drain(l *lease, why string, maxWait time.Duration) {
 	l.state = draining
+	l.drainMax = maxWait
 	// Its memory goes with the drain: an open lend is dropped, and
 	// never asked back, since the borrower still holds it (rule 2).
 	b.clearLend(l, "it is draining")
-	select {
-	case l.drainCh <- Drain{Reason: why, MaxWait: maxWait}:
-	default:
-	}
+	l.sendDrain(Drain{Reason: why, MaxWait: maxWait})
 	b.log.Info("draining", "lease", l.id, "engine", l.engine, "why", why)
 	b.counters.Drains++
 	b.emit(proto.Event{Kind: proto.EvDraining, Lease: l.id, Engine: l.engine, Detail: why})
+}
+
+// tightenDraining sends a tighter ceiling to every holder already draining
+// for a waiter w of a strictly higher class. A drain that started without a
+// ceiling (a closed window, an equal-priority handoff) would otherwise wait
+// at its boundary forever. The drain is not started again: only its ceiling
+// changes, so the event stream and the drain count keep their first entry.
+// Called with b.mu held.
+func (b *Broker) tightenDraining(w *lease) {
+	if b.cfg.PreemptAfter <= 0 {
+		return
+	}
+	for _, h := range b.holders() {
+		if h == w || h.state != draining || w.prio <= h.prio {
+			continue
+		}
+		if h.drainMax > 0 && h.drainMax <= b.cfg.PreemptAfter {
+			continue
+		}
+		h.drainMax = b.cfg.PreemptAfter
+		h.sendDrain(Drain{Reason: fmt.Sprintf("%s (%s) needs the card", w.engine, w.prio), MaxWait: b.cfg.PreemptAfter})
+		b.log.Info("tightened a drain ceiling", "lease", h.id, "engine", h.engine,
+			"ceiling", b.cfg.PreemptAfter, "why", w.engine)
+	}
+}
+
+// sendDrain hands the runner a Drain, replacing one it has not read yet so a
+// later, tighter ceiling is never dropped. A drain already read cannot be
+// taken back; the runner tightens the one it is running from the new one.
+// Called with b.mu held.
+func (l *lease) sendDrain(d Drain) {
+	select {
+	case l.drainCh <- d:
+		return
+	default:
+	}
+	select {
+	case <-l.drainCh:
+	default:
+	}
+	l.drainCh <- d
 }
 
 // grant gives the card to w, a waiter at the head of the queue. b.mu must be
