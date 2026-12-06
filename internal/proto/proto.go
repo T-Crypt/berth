@@ -324,6 +324,7 @@ const (
 	EvAlertRaised    = "alert.raised"
 	EvAlertCleared   = "alert.cleared"
 	EvJuggle         = "lease.juggle"       // two engines at one priority fought over the card; the rank decided
+	EvPromoted       = "lease.promoted"     // a batch waiter waited past the aging limit, so it ranks as interactive
 	EvClaimStarted   = "claim.started"      // a claim rule matched: a hold is requested, or memory is now named
 	EvClaimEnded     = "claim.ended"        // its matches are gone (past the linger, for a hold)
 	EvParked         = "lease.parked"       // the engine's weights are in RAM and its residual is on the card
