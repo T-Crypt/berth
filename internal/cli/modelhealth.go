@@ -51,9 +51,12 @@ func (h *modelHealth) Tick(reqs []proto.Request, now time.Time, note func(proto.
 			continue
 		}
 		delete(h.active, model)
+		// The model recovered, or it stopped getting requests: either way
+		// it no longer meets the alert rule.
 		note(proto.Event{Kind: proto.EvAlertCleared, Detail: fmt.Sprintf(
-			"model %s: 5xx rate back below %d%% in %s",
-			model, int(insights.DefaultFailureRate*100), humanWindow(insights.DefaultFailureWindow))})
+			"model %s: no longer over %d%% 5xx with %d or more requests in %s",
+			model, int(insights.DefaultFailureRate*100), insights.DefaultFailureMinRequests,
+			humanWindow(insights.DefaultFailureWindow))})
 	}
 }
 
