@@ -131,6 +131,11 @@ type Config struct {
 	// higher-priority waiter: after it the runner stops the engine instead
 	// of waiting for an idle slot. 0 = no ceiling.
 	PreemptAfter time.Duration
+	// AgeAfter decides when a batch waiter ranks as interactive: 0 is
+	// automatic (max(10 minutes, 4 times its engine's measured start)), a
+	// negative value turns aging off, and a positive value is the fixed
+	// limit.
+	AgeAfter time.Duration
 	// UsageFile keeps the card-hours per engine across restarts; "" = memory only.
 	UsageFile string
 	// FootprintFile keeps the VRAM footprints measured per engine across
@@ -457,10 +462,17 @@ func (l *lease) effectivePrio() Priority {
 // interactive when Berth has not measured its engine's start.
 const defaultAgeAfter = 10 * time.Minute
 
-// ageLimit is how long w waits before it ages: max(10 minutes, four of its
+// ageLimit is how long w waits before it ages: 0 when aging is off, the
+// fixed AgeAfter when set, and otherwise max(10 minutes, four of its
 // engine's measured starts). A job whose own load takes long is not
 // promoted before it could ever have loaded.
 func (b *Broker) ageLimit(w *lease) time.Duration {
+	switch {
+	case b.cfg.AgeAfter < 0:
+		return 0
+	case b.cfg.AgeAfter > 0:
+		return b.cfg.AgeAfter
+	}
 	if b.cfg.SwapCost != nil {
 		if es := b.cfg.SwapCost.Estimate(w.key(), b.startTier(w)); es.Known {
 			if d := 4 * es.Took; d > defaultAgeAfter {
@@ -478,8 +490,12 @@ func (b *Broker) ageWaiters(now time.Time) {
 		if w.aged || w.prio != Batch || !w.window.Contains(now) {
 			continue
 		}
+		limit := b.ageLimit(w)
+		if limit <= 0 {
+			continue
+		}
 		waited := now.Sub(w.arrived)
-		if waited < b.ageLimit(w) {
+		if waited < limit {
 			continue
 		}
 		w.aged = true

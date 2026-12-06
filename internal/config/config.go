@@ -472,6 +472,12 @@ type PriorityConfig struct {
 	// the default while an explicit 0 or a negative value turns the ceiling
 	// off.
 	PreemptAfter *Duration `toml:"preempt_after,omitempty" json:"preempt_after,omitempty" yaml:"preempt_after,omitempty"`
+	// AgeAfter is how long a batch waiter waits before it ranks as
+	// interactive. A pointer, so a missing key means automatic: the larger
+	// of 10 minutes and 4 times the engine's measured start. A positive
+	// value sets a fixed limit; an explicit 0 or a negative value turns
+	// aging off.
+	AgeAfter *Duration `toml:"age_after,omitempty" json:"age_after,omitempty" yaml:"age_after,omitempty"`
 }
 
 // PreemptCeiling is the resolved boundary ceiling for a higher-priority
@@ -484,6 +490,19 @@ func (c *Config) PreemptCeiling() time.Duration {
 		return 0
 	}
 	return c.Priority.PreemptAfter.Duration
+}
+
+// AgeAfterSetting encodes the batch aging limit for the broker: 0 means
+// automatic (the larger of 10 minutes and 4 times the measured start), a
+// negative value means off, and a positive value is the fixed limit.
+func (c *Config) AgeAfterSetting() time.Duration {
+	if c.Priority.AgeAfter == nil {
+		return 0
+	}
+	if c.Priority.AgeAfter.Duration <= 0 {
+		return -1
+	}
+	return c.Priority.AgeAfter.Duration
 }
 
 // AlertsConfig is the threshold table the node evaluates on its sample cycle.
@@ -640,6 +659,9 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("alerts.%s: crit %g must be >= warn %g", k.name, k.thr.Crit, k.thr.Warn))
 			}
 		}
+	}
+	if d := c.Priority.AgeAfter; d != nil && d.Duration > 0 && d.Duration < time.Second {
+		errs = append(errs, errors.New("priority.age_after must be at least 1s, or 0s or a negative value to turn aging off"))
 	}
 	ordered := map[string]bool{}
 	for i, o := range c.Priority.Order {

@@ -392,6 +392,37 @@ func TestConfigShowHuman(t *testing.T) {
 	}
 }
 
+// config show prints the batch aging limit: the fixed value, off, or the
+// automatic rule when the key is missing.
+func TestConfigShowAgeAfter(t *testing.T) {
+	isolate(t)
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{"[priority]\nage_after = \"5m\"\n", "age batch after 5m0s"},
+		{"[priority]\nage_after = \"0s\"\n", "age batch after off"},
+	} {
+		path := writeConfig(t, tc.body)
+		code, out, errOut := runCLI(t, "config", "show", "--config", path)
+		if code != ExitOK {
+			t.Fatalf("%s: exit = %d, stderr = %q", tc.body, code, errOut)
+		}
+		if !strings.Contains(out, tc.want) {
+			t.Errorf("%s: stdout %q lacks %q", tc.body, out, tc.want)
+		}
+	}
+	// With no key the limit is automatic, shown in the verbose report.
+	path := writeConfig(t, validConfig)
+	code, out, errOut := runCLI(t, "config", "show", "--config", path, "--verbose")
+	if code != ExitOK {
+		t.Fatalf("verbose: exit = %d, stderr = %q", code, errOut)
+	}
+	if !strings.Contains(out, "age batch after auto") {
+		t.Errorf("verbose stdout %q lacks the automatic rule", out)
+	}
+}
+
 func TestConfigShowNoFileIsTheDefaults(t *testing.T) {
 	isolate(t)
 	code, out, _ := runCLI(t, "config", "show")

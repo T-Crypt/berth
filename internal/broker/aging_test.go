@@ -152,3 +152,46 @@ func eventsOf(b *Broker) []proto.Event {
 	evs, _, _ := b.Events(0, false)
 	return evs
 }
+
+// A fixed age_after sets the limit: the batch waiter ages there, not at 10
+// minutes.
+func TestAgeAfterFixedLimit(t *testing.T) {
+	b, clk := startTurnBroker(t, procs.Map{})
+	b.cfg.AgeAfter = 3 * time.Minute
+
+	must(t, acquire(b, Request{Engine: "call", Priority: Foreground}))
+	batch := acquireW(b, Request{Engine: "pocket", Priority: Batch})
+	firstReason(t, batch)
+
+	clk.set(turnBase.Add(3*time.Minute - time.Second))
+	b.Tick(context.Background())
+	if n := len(promoted(eventsOf(b))); n != 0 {
+		t.Fatalf("promoted %d times before the fixed limit, want 0", n)
+	}
+
+	clk.set(turnBase.Add(3 * time.Minute))
+	b.Tick(context.Background())
+	evs := promoted(eventsOf(b))
+	if len(evs) != 1 || !strings.Contains(evs[0].Detail, "aged 3m0s") {
+		t.Fatalf("promote events = %+v, want one aged 3m0s", evs)
+	}
+}
+
+// "0s" or a negative age_after turns aging off: a batch waiter never ranks
+// as interactive, however long it waits.
+func TestAgeAfterOff(t *testing.T) {
+	for _, off := range []time.Duration{-time.Second, -time.Hour} {
+		b, clk := startTurnBroker(t, procs.Map{})
+		b.cfg.AgeAfter = off
+
+		must(t, acquire(b, Request{Engine: "call", Priority: Foreground}))
+		batch := acquireW(b, Request{Engine: "pocket", Priority: Batch})
+		firstReason(t, batch)
+
+		clk.set(turnBase.Add(time.Hour))
+		b.Tick(context.Background())
+		if n := len(promoted(eventsOf(b))); n != 0 {
+			t.Fatalf("age_after %s: promoted %d times, want 0", off, n)
+		}
+	}
+}

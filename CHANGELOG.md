@@ -18,8 +18,9 @@ has a matching GitHub release whose body comes from its section below.
   stream of interactive requests cannot starve it forever. When the swap book has measured the waiter's engine
   start, the limit is 4 times that start when it is longer than 10 minutes. `berth why` and `berth events` show a
   `lease.promoted` event with the wait that aged it. Aging never lifts a waiter over a foreground, hold, pinned or
-  training holder, and `min_turn` still protects a holder. It cannot be turned off: it only raises a batch waiter
-  to interactive, so every higher class and every existing guard still applies.
+  training holder, and `min_turn` still protects a holder. Set `age_after` under `[priority]` to a fixed limit, or
+  to `"0s"` (or a negative value) to turn aging off. With no key, the limit is automatic. An aged batch waiter
+  ranks as interactive, so it can drain an interactive holder through the normal equal-priority rules.
 - A drain for a strictly higher-priority request now waits at most 2 minutes for the holder's request boundary,
   then stops the engine through the normal ladder (drain URL, SIGTERM, SIGKILL). Before, a batch job that kept its
   engine busy held the card until the waiter's `--wait` ran out. A batch request or ComfyUI job still running after

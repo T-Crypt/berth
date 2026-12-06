@@ -181,6 +181,7 @@ func runDaemon(c *Context) int {
 			Order:          cfg.Priority.Order,
 			JuggleWindow:   cfg.Priority.JuggleWindow.Duration,
 			PreemptAfter:   cfg.PreemptCeiling(),
+			AgeAfter:       cfg.AgeAfterSetting(),
 			Busy:           watcher.Busy,
 			Comfy:          comfy,
 			ReattachWindow: *reattachWin,
