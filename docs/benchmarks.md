@@ -66,3 +66,22 @@ of that switch. NInfer spends about 10 s of its load on its own start-up: NVIDIA
 CyberTiel's 21.2 GB in 5.1 s and 3.2 s. Since v0.4 Berth parks an engine through `cuda-checkpoint`
 (`berth run --park checkpoint --front`, see [Park in RAM](gateway.md#park-in-ram-warm-switch)), and a
 23.1 GB NInfer comes back in 3.3 s.
+
+## A month on the reference workstation
+
+berthd counts every handoff it makes, and the harbor's collisions board shows the counts. These
+are the counts from one RTX 4090 workstation between 2026-10-12 and 2026-11-13, running
+llama-swap, NInfer, Strata, ComfyUI, coding agents and games:
+
+| What Berth did | Count |
+|---|---|
+| Requests that waited for the card instead of loading on top of the holder | 1,136 |
+| Engines drained at a reply or job boundary to make room | 901 |
+| VRAM handed from one engine to the next | 23.9 TiB |
+| Processes holding VRAM without a lease, reported and left running | 573 |
+| Swaps between two engines of equal priority that the ranking stopped | 57 |
+| Releases that stalled and were caught before the card stayed full | 4 |
+| Requests refused after their wait ran out | 24 |
+
+In the last 7 days, 23 engines and jobs held the card for 143 lease-hours. A lease that shares
+the card counts its own hours.
