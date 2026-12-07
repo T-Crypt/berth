@@ -6,6 +6,8 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-07
+
 ### Added
 
 - `front = "127.0.0.1:PORT"` on a `[[engine]]` entry gives an engine the gateway starts the same
