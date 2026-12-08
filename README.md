@@ -22,7 +22,10 @@ One Go binary. No cloud account. Nothing else to install.
 
 > **Status: alpha.** Berth runs daily on an RTX 4090 beside llama-swap, NInfer, Strata, ComfyUI
 > and games. The [platforms](#platforms) table lists what is tested, and the
-> [roadmap](docs/roadmap.md) lists what is missing.
+> [roadmap](docs/roadmap.md) lists what is next and what Berth will not do.
+
+Berth governs one machine, not a fleet: one to eight GPUs in a workstation or small server. It is
+not a cluster scheduler, a cloud service or an account system.
 
 ## Why Berth
 
@@ -186,7 +189,7 @@ The docs also run as a searchable site at <https://t-crypt.github.io/berth/>.
 | [Harbor and telemetry](docs/harbor.md) | Panels, stowaways, alerts, metrics |
 | [Interfaces](docs/interfaces.md) | CLI output and exit codes, Prometheus |
 | [Benchmarks](docs/benchmarks.md) | Tested hardware, swap times, a month of counts |
-| [Roadmap](docs/roadmap.md) | What shipped and what comes next |
+| [Roadmap](docs/roadmap.md) | What comes now, next and later, and what Berth will not do |
 | [FAQ](docs/faq.md) | Common questions |
 | [All docs](docs/README.md) | The full reference index |
 
