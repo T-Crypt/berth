@@ -51,7 +51,7 @@ func TestRefusedDrainReturnsTheLeaseToActive(t *testing.T) {
 }
 
 // A refusal that arrives after the lease already moved on changes nothing.
-func TestRefusedDrainOnAParkedLeaseIsIgnored(t *testing.T) {
+func TestRefusedDrainOnAnIdleLeaseIsIgnored(t *testing.T) {
 	b, _, _ := setup(t, procs.Map{})
 	holder := must(t, acquire(b, Request{Engine: "tagger", Priority: Batch}))
 	holder.DrainRefused("no readable slot boundary")
