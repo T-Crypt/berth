@@ -147,24 +147,58 @@ func (f *Front) wakeLoop() {
 	}
 }
 
+// Ceiling bounds a Sleep and can tighten while it runs: Limit is the
+// longest the wait may take (0 = none), and Changed is closed when it
+// tightens. The drain's ceiling implements it.
+type Ceiling interface {
+	Limit() time.Duration
+	Changed() <-chan struct{}
+}
+
 // Sleep stops forwarding and waits up to within for the requests in flight
 // to finish. True means the engine may sleep and every new request is held;
 // false means a request outlived the wait, and the front forwards again.
 func (f *Front) Sleep(within time.Duration) bool {
-	deadline := time.After(within)
+	return f.SleepCeiling(within, nil)
+}
+
+// SleepCeiling is Sleep with a ceiling that is read again whenever it
+// changes, so a limit imposed during the wait applies from its start.
+func (f *Front) SleepCeiling(within time.Duration, limit Ceiling) bool {
+	start := time.Now()
 	f.mu.Lock()
 	f.set(closing)
 	for f.inflight > 0 {
 		ch := f.changed
+		var changed <-chan struct{}
+		left := within - time.Since(start)
+		if limit != nil {
+			changed = limit.Changed()
+			if m := limit.Limit(); m > 0 {
+				if own := m - time.Since(start); own < left {
+					left = own
+				}
+			}
+		}
 		f.mu.Unlock()
-		select {
-		case <-ch:
-		case <-deadline:
+		if left <= 0 {
 			f.mu.Lock()
 			f.set(open)
 			f.mu.Unlock()
 			return false
 		}
+		timer := time.NewTimer(left)
+		select {
+		case <-ch:
+		case <-changed:
+		case <-timer.C:
+			timer.Stop()
+			f.mu.Lock()
+			f.set(open)
+			f.mu.Unlock()
+			return false
+		}
+		timer.Stop()
 		f.mu.Lock()
 	}
 	f.set(asleep)

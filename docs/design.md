@@ -1,14 +1,16 @@
-# Design: one lease model for parks, lends, many cards and many machines
+# Design: one lease model for parks, lends, many cards and optional peers
 
 Berth started as one broker for one card: an engine leases the whole card or a fixed size, and a drain
-stops it. Four features ask more of that model. The first three shipped in v0.4, and the last is planned:
+stops it. Four features ask more of that model. The first three shipped in v0.4. The fourth is a
+routing layer between independent nodes, not a fleet:
 
 - **Checkpoint parks.** NVIDIA's `cuda-checkpoint` moves an unmodified engine's VRAM into RAM and back.
   On an RTX 4090, NInfer's 23.1 GB comes back in 3.3 s, where a reload takes 14 s.
 - **Lends.** An engine gives part of its memory on one card to another engine and keeps serving, then
   takes it back ([#189](https://github.com/T-Crypt/berth/issues/189)).
 - **Many cards.** One berthd for every card, and one lease that covers several cards with a size on each.
-- **Many machines.** Several nodes on one network, each serving its own cards, behind one endpoint.
+- **Optional peers.** Several nodes on one network, each serving its own cards, route a request to the
+  node that serves the model. Each node keeps its own leases and its own harbor.
 
 This page is the model all four fit into, the rules none of them may break, and the order they ship
 in. Code that adds one of them follows it; a change to the model changes this page in the same PR.
@@ -74,11 +76,14 @@ An engine entry declares what its engine can do, and the broker uses nothing it 
 |---|---|---|
 | `park` | `hook` (adapter or Berth protocol), `checkpoint` | how its memory moves to RAM and back |
 | `lend` | `hook` (Berth protocol) | it can give N MiB on a named card and take it back |
-| front | the gateway, the ComfyUI port, `berth run --front` | where its requests enter, so rule 3 holds |
+| front | the gateway, the ComfyUI port, `berth run --front`, an entry's `front` | where its requests enter, so rule 3 holds |
 
-`park = "checkpoint"` requires a front, or rule 3 would not hold. A front is one run's own address
-(llama-swap gives every model its own port), so `checkpoint` goes on a `berth run` line with `--front`,
-and Berth refuses it on an engine entry, where every model run would share it.
+`park = "checkpoint"` requires a front, or rule 3 would not hold. A front is one run's own address,
+so a llama-swap command names it with `berth run --front`, and an engine the gateway starts names it
+with `front` on its entry. Each entry is one engine, so its front belongs to that engine's run. Berth
+refuses `front` on a `type = "comfyui"` entry: ComfyUI's `/ws` stays open for the browser session, so
+a drain never closes the door, and `/system_stats` and `/object_info` are reads, which the front does
+not let wake a parked engine.
 
 ## Fronts
 
@@ -131,14 +136,14 @@ then parks it without waiting for the job to end. Rule 1 still holds, because th
 read shows free, and rule 4 still holds, because a park that frees nothing falls back to a stop. The holder's way
 back is a resume, which the end of the yield asks for.
 
-## Many machines
+## Peers (optional)
 
-Each machine runs one berthd for its cards and one gateway. A node's gateway lists its engines,
-their capabilities and its measured switch costs. The network layer joins the gateways: a request to
-any node goes to the node that can serve it soonest, or waits on the one that holds the model.
-Leases never cross a machine: each berthd stays the only authority for its own cards, so rule 1 holds
-locally. Nodes talk over the tailnet only, with keys, and the layer is off until the operator turns it
-on.
+Each machine runs one berthd for its cards and one gateway. A node's gateway lists its engines, their
+capabilities and its measured switch costs. A `[[peer]]` entry names another node's gateway. A request
+for a model no local engine serves goes to the first peer that lists it. Leases never cross a machine:
+each berthd stays the only authority for its own cards, so rule 1 holds locally. Nodes talk over the
+tailnet only, with keys, and the layer is off until the operator turns it on. Peers route requests
+between independent nodes. They do not join the nodes into one scheduler, one store or one harbor.
 
 ## Order of work
 
@@ -150,7 +155,7 @@ to undo.
 | A1, shipped in v0.4 | `park = "checkpoint"` with `berth run --front`, for llama-swap engines | a chat to a checkpointed NInfer through llama-swap restores it and answers; no request hangs |
 | A2, shipped in v0.4 (experimental) | lends on one card through the protocol, with a stub engine | a sized borrower runs beside a lending holder; the return waits for the driver |
 | B, shipped in v0.4 | one berthd for every card; leases with one share per card | a two-card engine leases both; the cards of a mixed box schedule apart |
-| C, planned | parks and lends per share on multi-card leases | Maya on five cards lends from one card while the other four serve (#189) |
-| D, started for v0.5 | gateways joined over the tailnet (`[[peer]]`) | a request to one node runs on another and the leases stay per node |
+| C, next | parks and lends per share on multi-card leases | Maya on five cards lends from one card while the other four serve (#189) |
+| D, optional peers, shipped for v0.5 | gateways joined over the tailnet (`[[peer]]`) | a request to one node runs on another, the leases stay per node, and no fleet control plane exists |
 
 A stage that finds the model wrong changes this page first.

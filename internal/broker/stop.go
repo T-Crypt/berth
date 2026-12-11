@@ -57,7 +57,7 @@ func (b *Broker) Stop(engine string) ([]string, error) {
 // is booked twice.
 func (b *Broker) askDrain(l *lease, reason string) {
 	select {
-	case l.drainCh <- reason:
+	case l.drainCh <- Drain{Reason: reason}:
 	default:
 		return
 	}

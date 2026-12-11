@@ -314,6 +314,61 @@ func statusDaemon(t *testing.T, st proto.Status) string {
 	return sock
 }
 
+// A checkpointed engine parks in system RAM behind the front its entry
+// names. The gateway resumes it and waits for the wake, and it never starts
+// a second run: the front answers reads with a 503 while the engine sleeps,
+// so a probe would otherwise look like a dead engine.
+func TestCheckpointParkIsResumedThroughItsFront(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "berth.sock")
+	ln, err := server.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var resumes atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn := proto.NewConn(c)
+			m, err := conn.Recv()
+			if err != nil {
+				c.Close()
+				continue
+			}
+			switch m.Op {
+			case proto.OpStatus:
+				st := proto.Status{Leases: []proto.Lease{{ID: "m-1", Engine: "m", State: "parked"}}}
+				_ = conn.Send(proto.Msg{Op: proto.OpStatus, Status: &st})
+			case proto.OpResume:
+				resumes.Add(1)
+				_ = conn.Send(proto.Msg{Op: proto.OpGranted, Engine: "m"})
+			case proto.OpEvents:
+				_ = conn.Send(proto.Msg{Op: proto.OpEvent,
+					Event: &proto.Event{Kind: proto.EvResumed, Engine: "m"}})
+			}
+			c.Close()
+		}
+	}()
+	g := &Gateway{Socket: sock, Ready: time.Second, Key: testKey, Log: slogDiscard()}
+	e := &config.Engine{Name: "m", Type: "llama-swap", URL: "http://127.0.0.1:1",
+		Park: "checkpoint", Front: "127.0.0.1:20000"}
+	if err := g.ensure(context.Background(), e, false); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if resumes.Load() != 1 {
+		t.Fatalf("resumes = %d, want 1", resumes.Load())
+	}
+	g.mu.Lock()
+	n := len(g.running)
+	g.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("the gateway started %d run(s) for a parked engine", n)
+	}
+}
+
 // A parked model behind llama-swap wakes at its own front (berth run
 // --front), so the gateway sends the request to llama-swap. Another model's
 // parked lease in the llama-swap family does not make llama-swap parked.

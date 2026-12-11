@@ -69,7 +69,7 @@ func TestStopAgainstADaemon(t *testing.T) {
 	sock, b, c := startStopDaemon(t, time.Hour)
 	l := grantEngine(t, b, c, "ninfer")
 	go func() {
-		if why := <-l.Drains(); why != "stopped by berth stop" {
+		if why := <-l.Drains(); why.Reason != "stopped by berth stop" {
 			t.Errorf("drain reason = %q", why)
 		}
 		l.Release()

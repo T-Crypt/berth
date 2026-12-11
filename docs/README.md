@@ -1,8 +1,9 @@
 # Berth documentation
 
-Berth decides who gets your GPU. Engines, games and GPU apps lease the card in turn, so two of them
-never load at once and crash each other. The [project README](https://github.com/T-Crypt/berth#readme)
-has the overview, the quick start and screenshots. These pages are the reference.
+Berth makes your GPU programs take turns. Engines, games and GPU apps lease the card in turn, so
+two of them do not load at once and run out of memory. The
+[project README](https://github.com/T-Crypt/berth#readme) has the overview, the quick start and
+screenshots. These pages are the reference.
 
 | Page | What it covers |
 |---|---|

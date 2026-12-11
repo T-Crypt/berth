@@ -38,9 +38,9 @@
   size still counts at what the driver measures, so a waiter never gets memory the engine holds.
 - **Several cards.** One berthd governs every card by default. A foreground request on one card never drains a
   holder on another. `berth run --gpu gpu1` puts a lease on one card, and `--gpu gpu0,gpu1` holds one lease on
-  both (see [Training runs](#training-runs)). A running game holds every card, because Berth cannot tell which
-  card it will use. A `[[claim]]` with `gpu = "gpu1"` holds only the cards it names. A lease on several cards
-  cannot park or lend yet.
+  both (see [Choose and name cards](#choose-and-name-cards) and [Training runs](#training-runs)). A running game
+  holds every card, because Berth cannot tell which card it will use. A `[[claim]]` with `gpu = "gpu1"` holds
+  only the cards it names. A lease on several cards cannot park or lend yet.
 - **Fail-open, never silent.** If the daemon is down, `berth run` still starts the engine
   but records it as an *unprotected run* that status shows (`--fail-closed` refuses). It
   keeps dialling, and re-attaches when a daemon answers, so a service that starts before
@@ -70,7 +70,26 @@
   [priority]
   order = ["llama-swap", "strata", "comfyui"]  # first is best; omit to rank by use
   juggle_window = "15s"                        # a negative value turns it off
+  preempt_after = "2m"                         # a higher-priority drain wait; "0s" turns it off
+  age_after = "10m"                            # a batch waiter ranks as interactive after this; "0s" turns it off
   ```
+
+  A strictly higher-priority waiter does not wait forever on a holder that
+  never reaches a request boundary. Its drain carries `preempt_after` (default
+  `2m`): after that long the holder's runner stops the engine through the
+  normal ladder instead of the boundary. Equal-priority drains, holds, pinned
+  leases and trainings get no ceiling. A ceiling that arrives while a drain
+  already runs tightens that drain, so a window close or an equal-priority
+  handoff cannot outwait a higher-priority waiter. See
+  [the drain boundary](gateway.md#drain-a-server-at-its-request-boundary).
+
+  A batch waiter that waits longer than `age_after` (default: the larger of
+  `10m` and 4 times its engine's measured start) ranks as interactive for
+  ordering, so a stream of later interactive requests cannot starve it. Aging
+  changes the order only: the waiter keeps its batch class for the preempt
+  ceiling, and it never lifts a waiter over a foreground, hold, pinned or
+  training holder. An aged waiter that no drain can help does not block a
+  later waiter that fits.
 
   Without an `order`, the engine with the most hours on the card through Berth over the last
   7 days ranks first (kept in `~/.local/state/berth/usage.json`); a tie leaves the holder in
@@ -246,8 +265,10 @@ maintenance or before a VM takes it. Name the card by its name or its PCI addres
 ## Run work when you're away or power is cheap
 
 - **A batch lease yields.** `berth run --priority batch` waits for the card and hands it back to any request that
-  asks, at the drain boundary. A batch job makes progress while you are not asking for the card, and never cuts you
-  off.
+  asks, at the drain boundary. A batch job makes progress while you are not asking for the card. A higher-priority
+  request that waits more than `preempt_after` (default `2m`) ends the boundary anyway, so a batch job that never
+  idles can be cut off for a higher-priority waiter. Aging changes the queue order only: it never gives a batch
+  waiter that ceiling.
 - **A background engine waits for a free card.** `background = true` on an engine entry has the gateway start it
   once the card has been free for `idle_after`. Read
   [Run an engine whenever the card is free](gateway.md#run-an-engine-whenever-the-card-is-free).
@@ -279,6 +300,39 @@ A timer can start a one-off batch job at the window's open instead: a systemd us
 `OnCalendar=*-*-* 23:00:00` running `berth run --priority batch -- ./finetune.sh`, or the same command line in a
 Task Scheduler task triggered daily at 23:00. The window is what keeps the job out of the expensive hours when it
 overruns or the machine wakes late.
+
+## Choose and name cards
+
+One berthd governs every card it finds. Each card is named `gpu` plus its index, and each keeps
+its own leases and queue, so a foreground request on gpu0 never drains a holder on gpu1.
+`berth status` lists every card and names each lease's card. A GPU process without a lease
+shows as a stowaway on its card.
+
+- To govern some cards only, give `--gpu` a comma list of indices and NVIDIA PCI addresses:
+  `--gpu 0,0000:41:00.0`, or `--gpu 0` for the first card alone. A service unit installed
+  earlier keeps the `--gpu` it was written with.
+- Name an NVIDIA card by its PCI address when it can be passed through to a VM. Then berthd
+  keeps the right card when `nvidia-smi` renumbers them, starts while the card is in a VM, and
+  takes it over when it comes back.
+- Name an AMD card by its DRM `cardN` number (`--gpu 1` for card1). `--gpu` does not take an
+  AMD card's PCI address yet.
+- An engine names its card with `berth run --gpu gpu1`, or `gpu = "gpu1"` on its `[[engine]]`
+  entry. The lease goes to that card, and the engine starts with `CUDA_VISIBLE_DEVICES` set to
+  the card's UUID, so it never opens another card. An environment that already sets
+  `CUDA_VISIBLE_DEVICES` keeps its value. A run that names no card goes to the first card and
+  its environment is left alone.
+- A container engine picks its own card, for example with `docker run --gpus device=<UUID>`
+  (`nvidia-smi -L` lists the UUIDs).
+- An engine that spans several cards names them all: `--gpu gpu0,gpu1`, or
+  `gpu = "gpu0,gpu1"`. [Split one model across cards](#split-one-model-across-cards) covers
+  sizes and `CUDA_VISIBLE_DEVICES`.
+- The gateway judges each engine against the cards it runs on. Each card has its own base URL,
+  `/cards/gpu1/v1`, so a client can choose the card
+  ([One URL per card](gateway.md#one-url-per-card)). A plain `/v1` request for a model served on
+  several cards goes to the cheapest card to reach: a parked copy, then a free card, then one
+  whose holder drains.
+- `berth hold --gpu gpu1`, `berth vfio run --gpu gpu1` and `gpu = "gpu1"` on a `[[claim]]` take
+  only the cards they name, so the other cards keep serving.
 
 ## Split one model across cards
 

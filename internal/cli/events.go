@@ -139,7 +139,7 @@ func eventKind(c *Context, kind string) string {
 		return c.Style.Err(kind)
 	case proto.EvSquatter, proto.EvJuggle, proto.EvFootprint, proto.EvOrphaned:
 		return c.Style.Warn(kind)
-	case proto.EvGranted, proto.EvFreed, proto.EvReattached, proto.EvAlertCleared, proto.EvProbeRecovered, proto.EvSquatterGone:
+	case proto.EvGranted, proto.EvFreed, proto.EvReattached, proto.EvAlertCleared, proto.EvProbeRecovered, proto.EvSquatterGone, proto.EvPromoted:
 		return c.Style.OK(kind)
 	}
 	return c.Style.Dim(kind)

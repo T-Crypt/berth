@@ -304,7 +304,7 @@ func TestParkedEnginesAreEvicted(t *testing.T) {
 			b.Tick(context.Background())
 			select {
 			case why := <-l.Drains():
-				if !strings.Contains(why, "evicted") || !strings.Contains(why, tt.want) {
+				if !strings.Contains(why.Reason, "evicted") || !strings.Contains(why.Reason, tt.want) {
 					t.Fatalf("eviction drain reason %q, want %q", why, tt.want)
 				}
 			case <-time.After(time.Second):
@@ -330,7 +330,7 @@ func TestParkedEngineOwnTTL(t *testing.T) {
 	b.Tick(context.Background())
 	select {
 	case why := <-l.Drains():
-		if !strings.Contains(why, "past the ttl") {
+		if !strings.Contains(why.Reason, "past the ttl") {
 			t.Fatalf("eviction drain reason %q, want past the ttl", why)
 		}
 	case <-time.After(time.Second):

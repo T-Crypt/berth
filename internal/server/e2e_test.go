@@ -52,9 +52,16 @@ func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(
 
 func start(t *testing.T) string {
 	t.Helper()
+	return startWithPreempt(t, 0)
+}
+
+// startWithPreempt is start with the daemon's [priority] preempt_after
+// ceiling, the way berthd passes it from the config.
+func startWithPreempt(t *testing.T, preempt time.Duration) string {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "berth.sock")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	b := broker.New(broker.Config{Poll: 20 * time.Millisecond, DefaultWait: 5 * time.Second, JuggleWindow: -1, Log: log}, emptyCard{}, procs.System{})
+	b := broker.New(broker.Config{Poll: 20 * time.Millisecond, DefaultWait: 5 * time.Second, JuggleWindow: -1, PreemptAfter: preempt, Log: log}, emptyCard{}, procs.System{})
 	ln, err := server.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
@@ -567,4 +574,45 @@ func TestSocketStatusCarriesTheSchedules(t *testing.T) {
 	if s := m.Status.Schedules; len(s) != 1 || s[0].Engine != "nightly" || s[0].Window != "23:00-07:00" || s[0].ChangeS <= 0 {
 		t.Fatalf("schedules = %+v, want nightly 23:00-07:00 alone", s)
 	}
+}
+
+// A ceiling that arrives during a drain is not lost. A window-close style
+// drain (here an equal-priority handoff) starts with no limit while the
+// holder is busy at its slot boundary; a foreground waiter that arrives
+// later imposes the daemon's preempt_after, and the holder stops within it.
+func TestCeilingArrivingDuringDrainStopsHolder(t *testing.T) {
+	const ceiling = 400 * time.Millisecond
+	sock := startWithPreempt(t, ceiling)
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"is_processing":true}]`)
+	}))
+	defer busy.Close()
+
+	holder, holderOut := launch(runner.Options{Socket: sock, Engine: "comfyui", Priority: "batch",
+		DrainSlots: busy.URL, Grace: 50 * time.Millisecond, Retry: 10 * time.Millisecond,
+		Argv: []string{"sleep", "30"}})
+	waitFor(t, "batch holder grant", func() bool { return strings.Contains(holderOut.String(), "granted") })
+
+	// An equal-priority waiter drains it with no ceiling; the busy slots
+	// never idle, so the drain would wait forever without one.
+	equal, _ := launch(runner.Options{Socket: sock, Engine: "batch2", Priority: "batch",
+		Argv: []string{"sleep", "1"}})
+	waitFor(t, "the equal-priority drain", func() bool {
+		return strings.Contains(holderOut.String(), "draining comfyui")
+	})
+
+	// A foreground waiter must tighten that running drain.
+	foreground, _ := launch(runner.Options{Socket: sock, Engine: "game", Priority: "foreground",
+		Argv: []string{"true"}})
+
+	select {
+	case code := <-holder:
+		if code != 128+15 {
+			t.Fatalf("holder exit = %d, want 143 (SIGTERM); stderr:\n%s", code, holderOut.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the ceiling that arrived during the drain was lost; holder stderr:\n%s", holderOut.String())
+	}
+	_ = equal
+	_ = foreground
 }

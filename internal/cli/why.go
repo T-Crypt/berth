@@ -44,6 +44,7 @@ var whyVerb = map[string]string{
 	proto.EvParkRefused:   "could not park",
 	proto.EvParkEvicted:   "stopped while parked",
 	proto.EvJuggle:        "a juggle for the card",
+	proto.EvPromoted:      "aged in line, ranked as interactive",
 	proto.EvQueueOverride: "the operator changed its place in line",
 	proto.EvBookingPrio:   "a booking changed its priority",
 	proto.EvLending:       "asked to lend part of the card",
