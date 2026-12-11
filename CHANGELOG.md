@@ -6,6 +6,12 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The re-attach window no longer ends silently. When it ends with runs still due, berthd logs
+  a warning with the number of runs and the window length. `docs/leasing.md` names the
+  `--reattach-window` flag. (#300)
+
 ## [v0.7.0] - 2026-12-07
 
 ### Added

@@ -614,6 +614,9 @@ type Broker struct {
 	comfyPoked map[string]time.Time
 	runs       []runs.Record
 	started    time.Time
+	// reattachLapsed is set once the restart window has ended and the
+	// one-time warning about runs still due has been considered.
+	reattachLapsed bool
 
 	counters proto.Counters
 	// saved is the board as last written to cfg.CountersFile; saveMu keeps
@@ -1088,7 +1091,30 @@ func (b *Broker) Tick(ctx context.Context) {
 	b.closeWindows(now)
 	b.closeForDowntime(now)
 	b.evictParked(now)
+	b.warnReattachLapsed(now)
 	b.schedule(now)
+}
+
+// warnReattachLapsed says once, when the restart window ends, how many runs
+// that ran under the last daemon still have not re-attached. Their engines
+// are on record as unprotected; without the line, the expiry was silent.
+// Called with b.mu held, from Tick.
+func (b *Broker) warnReattachLapsed(now time.Time) {
+	if b.reattachLapsed || now.Sub(b.started) < b.cfg.ReattachWindow {
+		return
+	}
+	b.reattachLapsed = true
+	due := 0
+	for _, r := range b.runs {
+		if b.pendingReattach(r) {
+			due++
+		}
+	}
+	if due == 0 {
+		return
+	}
+	b.log.Warn("re-attach window lapsed with runs still due", "runs", due,
+		"window", b.cfg.ReattachWindow.Round(time.Second))
 }
 
 // identify gives a GPU process its identity. A process that has exited
@@ -1185,6 +1211,22 @@ func (b *Broker) runFor(pid int) *runs.Record {
 	return nil
 }
 
+// pendingReattach is true for a run that ran under the last daemon and has
+// no lease here yet, whether or not the restart window still holds grants.
+func (b *Broker) pendingReattach(r runs.Record) bool {
+	if r.Reason == runs.ReasonKeepUp {
+		// A keep-up drain left the server up with its models unloaded: the
+		// card is free on purpose, so the record holds nothing.
+		return false
+	}
+	for _, l := range b.leases {
+		if l.pid == r.PID && l.pidStart == r.Start {
+			return false
+		}
+	}
+	return true
+}
+
 // dueToReattach is true for a run that may still hold the card from the
 // last daemon: it has no lease here, and either the re-attach window is open
 // or it is a training, whose card is its own until it returns. Every record
@@ -1192,20 +1234,13 @@ func (b *Broker) runFor(pid int) *runs.Record {
 // the record is written when the engine starts, so a run that is slow to
 // notice cannot hide its engine from a fresh daemon (#354).
 func (b *Broker) dueToReattach(r runs.Record, now time.Time) bool {
-	if r.Reason == runs.ReasonKeepUp {
-		// A keep-up drain left the server up with its models unloaded: the
-		// card is free on purpose, so the record holds nothing.
+	if !b.pendingReattach(r) {
 		return false
 	}
 	// A training waits as long as its process lives: the card is its own
 	// until it comes back, however long the restart took.
 	if !r.Training && now.Sub(b.started) >= b.cfg.ReattachWindow {
 		return false
-	}
-	for _, l := range b.leases {
-		if l.pid == r.PID && l.pidStart == r.Start {
-			return false
-		}
 	}
 	return true
 }
