@@ -1,20 +1,104 @@
 # Roadmap
 
-| Phase | What it delivers | Status |
-|---|---|---|
-| P0 | Safety core: identity, measured release, stuck and contested detection, unprotected runs | **Done** |
-| P1 | Node API: event log, collisions board, config, engine readers, `/metrics`, light probe | **Done** |
-| P2 | Harbor web UI; native telemetry, request KPIs, ledger, leaderboard, stored history, measured against Speculum parity | **Done** |
-| P3 | `berth hold` and claims for games and apps (**done**); drain and hold from the harbor, behind authentication (planned) | Partly done |
-| P3.5 | Node gateway: one OpenAI-compatible port; engines start on demand under a lease and drain each other | **Preview** |
-| P4 | Restart reconciliation: engines re-attach after a daemon restart, nothing left unprotected | **Done** |
-| P5 | Fleet: `berth install --harbor <addr> --join <token>` on every machine; nodes push metrics into the harbor's store (already built for one box in P2) | Planned |
-| P5.5 | Harbor router: one URL serves models from any node in the fleet | Planned |
-| P6 | ComfyUI job-boundary handoff on Linux (**done**); ComfyUI started on demand through the gateway (**done**); Windows node (**experimental**) | Partly done |
-| P7 | Offers: a waiting request can offer for an idle card on another machine; the holder decides | Planned |
-| P8 | Multi-GPU scheduling: a lease table per card, "any card that fits" | Started: one berthd for every card, an engine on one card or a lease on several (experimental); per-card gateway URLs and cordon in v0.4.1 |
-| P9 | Organisations: single sign-on, role-based access, audit log, Postgres, regional federation; a mobile app after | Planned |
-| P10 | Opt-in auto-yield: a card's owner can pre-approve offers for their own card | Later |
+Berth is the local GPU broker for AI work on one box. It shares one to eight GPUs among
+inference servers, ComfyUI, training runs and games. It grants a lease only after the GPU driver
+reports the memory free, measures every handoff, survives a daemon restart, and needs no cloud
+account.
+
+The scope is one machine. Berth is not a cluster scheduler, a cloud service or an account system.
+Keeping the daemon small is the point. The goal is to be the daemon people install when one box
+has to host several AI workloads.
+
+One lease core, many scenario adapters. The core is the broker: identity, the queue, the drain
+ladder, measured release, parks and lends. Engines, ComfyUI, games, training and VFIO are adapters.
+An adapter ships when a tester can run it. The core never grows a special case for a vendor.
+
+## Now
+
+### Crash and restart proof
+
+A broker is trusted only if it never grants a card twice. [#354](https://github.com/T-Crypt/berth/issues/354)
+is closed: the v0.6.2 changelog records the fix, and the reporter confirmed it on the release.
+[#300](https://github.com/T-Crypt/berth/issues/300), the re-attach window and bridge livelock, is a
+release blocker. The work in [#384](https://github.com/T-Crypt/berth/issues/384) adds chaos tests for
+a daemon killed mid-grant, a driver reset and an OOM kill.
+
+### Gateway out of preview
+
+v0.7.0 shipped the Anthropic routes, the context guard, queue position headers and clear start
+failures. The gateway now needs the last pieces of an inference front door: a request ID on every
+response and in every log line, documented timeout and cancellation behavior, and a stable model
+alias when the engine behind a name changes. The OpenAI and Anthropic SDK compatibility tests run
+in CI, and the "(preview)" label comes off when they pass. Tracked in
+[#382](https://github.com/T-Crypt/berth/issues/382).
+
+### `berth doctor` and `berth report`
+
+`berth doctor` checks the driver, permissions, ports, cgroups, engine reachability and the config,
+then prints one result a person can paste into an issue. `berth report` bundles that result with
+`berth status`, the recent event log and a redacted config. Support gets a useful report on the
+first reply. Tracked in [#383](https://github.com/T-Crypt/berth/issues/383).
+
+## Next
+
+### Multi-GPU completion
+
+One card for chat, one for ComfyUI, one for a training run, and "any card that fits" for a plain
+request. The remaining work is parks and lends per share on a lease that holds several cards
+([#189](https://github.com/T-Crypt/berth/issues/189)), placement that knows the cards' topology,
+and one base URL per card in every surface.
+
+### Idle lifecycle
+
+The warmth ladder steps an engine from live to parked to stopped by idle time and the next
+booking, and `berth why` names each step. A booked run starts its engine at the start of its
+hours. Both cut the reload a user feels and the VRAM an idle engine holds.
+
+### Engine compatibility proof
+
+Nightly smoke tests run the engine readers against current llama.cpp, llama-swap, vLLM, SGLang,
+ComfyUI and Ollama. A public "works with" matrix records the version tested and the date. The same
+run records measured switch costs on the live daemon, parked resume numbers for vLLM and SGLang,
+and a standalone `llama-server` started on demand through the gateway.
+
+## Later
+
+- **The park and lend protocol, version 1.** A small spec and a conformance kit an engine can run.
+  Adapters in the engines themselves would let Berth stay the neutral broker instead of a wrapper.
+- **Packaging.** Distribution packages and a container image for people who will not install a Go
+  binary. The build harness stays the Go toolchain; packaging is a release artifact.
+- **Optional peers.** A model no engine here serves can go to a peer that lists it (`[[peer]]`),
+  and a request for a model several peers serve goes to the peer where it is warm or the card is
+  free. This is request routing between independent nodes. Each node keeps its own leases and its
+  own harbor. There is no fleet control plane.
+- **Device names.** A key per device, so the queue and the schedule say "mac" or "pi-pocket", and
+  a booking belongs to the device that made it.
+- **Cordon persistence.** A cordon survives a berthd restart, once a multi-card user needs it.
+  Today a restart clears the cordon.
+- **Harbor authentication.** The harbor listens on loopback by default. When an operator exposes
+  it, the harbor needs a login before it accepts commands.
+- **VFIO on a two-card box.** Keep the other card's berthd from opening the card being switched,
+  after a measurement on a real two-card box.
+- **Scenes.** Engines that fit together keep part of the card and serve at the same time, so they
+  never swap.
+
+## Not planned
+
+- **Organisations.** Single sign-on, role-based access, an audit log, Postgres and regional
+  federation are a different product. Berth has no accounts and no multi-tenant control plane.
+- **Offers and auto-yield.** A cross-machine compute market needs identities, trust and billing.
+  Berth stays a local broker.
+- **A fleet control plane.** No join tokens, no central metrics store, no harbor router that owns
+  every node. Peers can route a request. They do not merge the nodes into one scheduler.
+- **Windows parity.** Windows stays experimental and tester-driven. Fixes from testers are welcome.
+  A parity plan is not on the roadmap.
+- **Broad hardware promises.** Linux and NVIDIA are supported. AMD on Linux, VFIO, Proxmox
+  layouts, multiple GPUs and Windows are experimental. Intel and Apple are not supported. Support
+  follows testers.
+- **A model hub or a training framework.** `berth pull`, `berth verify` and `berth train` stay
+  conveniences around the broker. Berth does not compete with Hugging Face or a trainer.
+- **A migration manager, engine installers beyond ComfyUI, and Berth swapping models itself.**
+  llama-swap already swaps models well. Berth works beside it.
 
 ## Shipped: v0.3, fast swap and proof (2026-10-20)
 
@@ -158,46 +242,22 @@ v0.6.0 was tagged first as `v0.6.0-rc.1`.
 - **Busy or unknown.** An engine that reports no in-flight figure reads as unknown, not idle, so a juggle does not
   hand its card over mid-request.
 
-## Next: v0.6.x
+## Shipped: v0.6.2, a restart sees its engine (2026-12-05)
 
-- **A warmth ladder.** An engine steps down from live to parked to stopped by idle time and the next booking, and
-  `berth why` names each step.
-- **A booked run starts its engine** at the start of its hours, for engines the gateway can launch.
-- **The soonest node.** When several nodes serve a model, send the request to the one where it is warm or the
-  card is free.
-- **Device names.** A key per device, so the queue and the schedule say "mac" or "pi-pocket", and a booking
-  belongs to the device that made it.
+v0.6.2 closes the restart gap where a berthd could grant a second whole-card lease onto a live
+`berth run` or `berth train` engine ([#354](https://github.com/T-Crypt/berth/issues/354)). A
+`settle` time on a claim keeps a screenshot script or launcher probe from taking the card. A
+headless `gamescope` no longer holds it. The gateway sends a streamed error and `[DONE]` as two
+events. On Windows, the service tests no longer touch the installed services, and the notify tray
+starts without a console window.
 
-Still to decide, with data from multi-card users:
+## Shipped: v0.7.0, the gateway front door (2026-12-07)
 
-- Whether a cordon survives a berthd restart. Today it lives in berthd's memory, and a restart clears it.
-
-## Also queued
-
-Each item has its building blocks merged or a spec written:
-
-- Measured switch costs on the live daemon.
-- Models started on demand for a standalone llama-server.
-- Parked resume numbers for vLLM and SGLang in [Swap numbers](benchmarks.md#swap-numbers), which take
-  their park adapters out of experimental.
-- VFIO on a box with two NVIDIA cards: keep the other card's berthd from opening the card being
-  switched, after a measurement on a real two-card box.
-- Hermes Agent: an overnight recipe in the setup page, built on the gateway workflow test, where Hermes
-  hands work to other engines and ComfyUI renders on the same card.
-
-Not started, and in no release yet: `berth fit` and scenes, so engines that fit together never swap.
-
-## Later
-
-| Release | What it brings |
-|---|---|
-| next | Parks and lends on a lease that holds several cards, one share per card ([Design](design.md)) |
-| next | Broader AMD Linux hardware validation beyond the experimental RDNA3/RDNA4 probe; the Windows node out of experimental (a packaged installer, a locked-down control pipe) |
-| next | Proxmox in every common layout. Berth detects whether it runs on a Proxmox host, in an LXC container or in a VM and says where it belongs (`berth env`). Engines in LXC containers lease the host's card, and a system service covers hosts without a user session |
-| later | Cards you name yourself, and "any card that fits" for leases outside the gateway |
-| v0.6 | The fleet: Berth on every machine, one harbor, one URL for every model |
-| later | Offers: a waiting request can ask for an idle card on another machine, and its holder decides |
-
-On hold: engine installers beyond the ComfyUI suite, the migration manager, and Berth swapping
-models itself. llama-swap already swaps models well. Berth works beside it, and a proposal to
-llama-swap for generic load hooks is planned, so Berth needs no wrapper line.
+v0.7.0 makes the gateway a front door for inference clients. It proxies the Anthropic messages and
+Responses APIs unchanged, accepts the node key in `x-api-key`, refuses a prompt that cannot fit
+the engine's context window, and raises one alert when a model answers most requests with a 5xx.
+An engine entry can name a `front`, so a checkpointed engine sleeps and wakes behind the gateway.
+A batch waiter that waits too long ranks as interactive, and a drain for a higher-priority request
+stops at a two-minute ceiling. The release also stops a drain from writing a KV snapshot before a
+park, and fixes a stop signal that could leave an engine running without its wrapper. It was
+tagged first as `v0.7.0-rc.1`.

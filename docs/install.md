@@ -145,6 +145,53 @@ shelf  = "image"             # text | image | audio; beats what the files say
 shared = "windows"           # the other side of a shared root, shown by berth storage
 ```
 
+## Windows notes
+
+Windows 10/11 with an NVIDIA GPU is experimental. Leases, process attribution, job-object
+drains and game claims work, and the test suite runs on Windows in CI.
+
+- `berth service install` creates Task Scheduler logon tasks that run in your session without
+  admin rights.
+- Per-process VRAM comes from the GPU Process Memory counter, the source Task Manager uses. It
+  also lists graphics apps and games that `nvidia-smi` omits.
+- Host RAM and the page file come from `GlobalMemoryStatusEx`, and free root space from
+  `GetDiskFreeSpaceEx`.
+- There is no packaged installer and no locked-down control pipe yet.
+- `contrib/windows/check.ps1` compares Berth's per-process VRAM with Task Manager's and writes
+  a report for the drain report form.
+
+See [contrib/windows](https://github.com/T-Crypt/berth/blob/main/contrib/windows/README.md) for
+the checklist.
+
+## AMD on Linux
+
+Linux AMD RDNA3/RDNA4 discrete cards and Phoenix APUs such as the 780M work through the
+kernel's amdgpu sysfs and DRM `fdinfo`. No ROCm install, `amd-smi`, root access or monitoring
+service is needed. Support is experimental.
+
+Select the AMD probe, or let `auto` pick it on an AMD-only host:
+
+```sh
+berth daemon --gpu-backend amd --gpu 0
+# Or install the user service with that selection:
+berth service install --harbor --gpu-backend amd --gpu 0
+```
+
+- `--gpu N` is Linux DRM `cardN`, not a HIP/ROCm ordinal.
+- The probe matches processes by PCI address, not PID alone.
+- On a machine with both vendors, `auto` keeps the NVIDIA probe when `nvidia-smi` is installed.
+  Pass `--gpu-backend amd` to govern the AMD card.
+- `--gpu-backend` selects what Berth observes, not where the engine loads. Set the engine's GPU
+  placement separately.
+- APUs keep reserved UMA VRAM and shared-RAM GTT separate. Use exclusive leases (omit
+  `--needs-mib`).
+- New APU admissions need host RAM above `--headroom-mib` (default 2048 MiB).
+- APU parking is not supported. Engines use the normal drain.
+- Other APU generations and AMD on Windows are not supported.
+
+See [scope and validation](https://github.com/T-Crypt/berth/blob/main/contrib/amd/README.md)
+for the checks and the hardware validation status.
+
 **Uninstall:** `systemctl --user disable --now berthd berth-harbor`, remove the two unit
 files and `~/.local/bin/berth`, and take `berth run ... --` off any engine command you
 wrapped. History lives in `~/.local/state/berth/`.
