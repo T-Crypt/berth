@@ -58,7 +58,7 @@ func parkDaemon(t *testing.T, card gpu.Probe) (string, *broker.Broker) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sock := filepath.Join(dir, "berth.sock")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	b := broker.New(broker.Config{Poll: 20 * time.Millisecond, DefaultWait: 2 * time.Second,
