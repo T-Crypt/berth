@@ -364,6 +364,8 @@ func hold(ctx context.Context, conn *proto.Conn, req proto.Msg, n *node.Node, fi
 				} else {
 					u.send(proto.Msg{Op: proto.OpRefused, Reason: why})
 				}
+			case m.Op == proto.OpDrainRefused:
+				lease.DrainRefused(m.Reason)
 			case m.Op == proto.OpParked:
 				lease.Parked()
 			case m.Op == proto.OpParkFailed:
@@ -483,6 +485,10 @@ func holdAll(ctx context.Context, u *consumer, req proto.Msg, r broker.Request, 
 			}
 		case m := <-incoming:
 			switch {
+			case m.Op == proto.OpDrainRefused:
+				for _, l := range leases {
+					l.DrainRefused(m.Reason)
+				}
 			case m.Op == proto.OpPark:
 				u.send(proto.Msg{Op: proto.OpRefused, Reason: "a lease on several cards cannot park"})
 			case m.Op == proto.OpAttach && m.PID > 0:

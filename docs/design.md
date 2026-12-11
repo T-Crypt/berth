@@ -62,6 +62,8 @@ waiting ─▶ active ─┬─▶ draining ─▶ released ─▶ freed
 
 - `parked` counts the residual the driver measures, nothing more.
 - `lent(N)` counts the share's size minus N, and the borrower's share counts N.
+- A drain the runner refuses (its boundary stays unreadable and the run is fail-closed) returns the share
+  to `active` and is reported (`lease.drain_refused`); the scheduler asks again after a pause.
 - A share that loads more than it may while asleep (a client reached the engine around Berth) goes back
   to `active` and is reported (`lease.unparked`), so the next drain parks it again.
 

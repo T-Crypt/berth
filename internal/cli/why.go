@@ -33,6 +33,7 @@ var whyVerb = map[string]string{
 	proto.EvGranted:       "granted",
 	proto.EvReattached:    "re-attached after a berthd restart",
 	proto.EvDraining:      "asked to give the card back",
+	proto.EvDrainRefused:  "kept the card: a drain boundary was not readable",
 	proto.EvReleased:      "released the card",
 	proto.EvFreed:         "its memory is free",
 	proto.EvRefused:       "refused",
