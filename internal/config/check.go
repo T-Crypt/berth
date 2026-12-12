@@ -23,6 +23,9 @@ const (
 	DefaultEvery        = 5 * time.Second
 	DefaultJuggleWindow = 15 * time.Second
 	DefaultClearPolls   = 3
+	// DefaultReattachWindow is how long a starting daemon holds new grants
+	// while engines from the last daemon are due back.
+	DefaultReattachWindow = 15 * time.Second
 	// DefaultPreemptAfter bounds a drain for a strictly higher-priority
 	// waiter at a busy request boundary.
 	DefaultPreemptAfter = 2 * time.Minute
@@ -65,6 +68,9 @@ func Resolve(c Config) Config {
 	if c.Priority.PreemptAfter == nil {
 		d := Duration{DefaultPreemptAfter}
 		c.Priority.PreemptAfter = &d
+	}
+	if c.Daemon.ReattachWindow.Duration == 0 {
+		c.Daemon.ReattachWindow.Duration = DefaultReattachWindow
 	}
 	if c.Park.TTL.Duration == 0 {
 		c.Park.TTL.Duration = DefaultParkTTL
@@ -121,6 +127,10 @@ func warnings(c *Config) []Warning {
 	if d := c.Engines.Every.Duration; d > 0 && d < time.Second {
 		out = append(out, Warning{Key: "engines.every",
 			Message: fmt.Sprintf("every engine is re-read every %s", d)})
+	}
+	if d := c.Daemon.ReattachWindow.Duration; d > 0 && d < time.Second {
+		out = append(out, Warning{Key: "daemon.reattach_window",
+			Message: fmt.Sprintf("new grants wait %s for runs to re-attach", d)})
 	}
 	seen := map[string]int{} // url -> the first engine that reads it
 	for i, e := range c.Engine {

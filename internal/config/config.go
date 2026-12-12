@@ -227,6 +227,12 @@ type Config struct {
 		// Empty = the built-in default.
 		Listen string `toml:"listen" json:"listen,omitempty" yaml:"listen,omitempty"`
 	} `toml:"gateway,omitempty" json:"gateway" yaml:"gateway"`
+	Daemon struct {
+		// ReattachWindow is how long a starting daemon holds new grants
+		// while engines from the last daemon are due back. The
+		// --reattach-window flag overrides it. Empty = 15s.
+		ReattachWindow Duration `toml:"reattach_window,omitzero" json:"reattach_window,omitempty" yaml:"reattach_window,omitempty"`
+	} `toml:"daemon,omitempty" json:"daemon" yaml:"daemon"`
 	Notify struct {
 		// Enabled turns berth notify's desktop notifications on or off;
 		// default on.
@@ -591,6 +597,9 @@ func (c *Config) Validate() error {
 	var errs []error
 	if c.Engines.Every.Duration < 0 {
 		errs = append(errs, errors.New("engines.every must be positive"))
+	}
+	if c.Daemon.ReattachWindow.Duration < 0 {
+		errs = append(errs, errors.New("daemon.reattach_window must be positive"))
 	}
 	if c.Metrics.Listen != "" {
 		if err := Loopback(c.Metrics.Listen); err != nil {

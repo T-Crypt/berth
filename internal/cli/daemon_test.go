@@ -8,12 +8,27 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/T-Crypt/berth/internal/broker"
 	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/gpu"
 	"github.com/T-Crypt/berth/internal/node"
 )
+
+// The daemon flag wins when it was typed; the file sets the window otherwise.
+func TestReattachWindowFlagWins(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Daemon.ReattachWindow.Duration = 30 * time.Second
+	c := &Context{setFlags: map[string]bool{}}
+	if got := reattachWindow(c, 45*time.Second, cfg); got != 30*time.Second {
+		t.Errorf("config window = %s, want 30s", got)
+	}
+	c.setFlags["reattach-window"] = true
+	if got := reattachWindow(c, 45*time.Second, cfg); got != 45*time.Second {
+		t.Errorf("flag window = %s, want 45s", got)
+	}
+}
 
 // broker.comfySquat fires only for engines this list names; a dropped entry
 // silently turns every squat into a contested grant.

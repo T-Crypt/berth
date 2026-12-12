@@ -35,6 +35,15 @@ import (
 	"github.com/T-Crypt/berth/internal/suite"
 )
 
+// reattachWindow is the flag value when the operator typed it, else the
+// file's [daemon] reattach_window.
+func reattachWindow(c *Context, flag time.Duration, cfg config.Config) time.Duration {
+	if c.Changed("reattach-window") {
+		return flag
+	}
+	return cfg.Daemon.ReattachWindow.Duration
+}
+
 func runDaemon(c *Context) int {
 	fs := c.FlagSet()
 	sock := fs.String("socket", defaultSocket(), "Unix socket to listen on ($BERTH_SOCKET)")
@@ -45,7 +54,7 @@ func runDaemon(c *Context) int {
 	headroomMib := fs.Uint64("headroom-mib", 2048, "RAM kept for the machine: cold-start/park headroom and APU admission floor (0 retains the APU default)")
 	wait := fs.Duration("wait", 120*time.Second, "default time a request waits before it is refused; negative = no deadline")
 	grace := fs.Duration("release-grace", 30*time.Second, "how long a released lease's processes may linger before they count as squatters")
-	reattachWin := fs.Duration("reattach-window", 15*time.Second, "after a restart, how long new grants wait for engines that ran under the last daemon to re-attach")
+	reattachWin := fs.Duration("reattach-window", config.DefaultReattachWindow, "after a restart, how long new grants wait for engines that ran under the last daemon to re-attach, over [daemon] reattach_window in berth.toml")
 	allow := fs.String("allow", "", "comma-separated process-name substrings that are never squatters (e.g. Xorg,Hyprland), over [squatters] allow in berth.toml")
 	notify := fs.Bool("notify", false, "desktop notification (notify-send) when a squatter appears")
 	webhook := fs.String("webhook", "", "POST squatter events here as JSON")
@@ -78,6 +87,9 @@ func runDaemon(c *Context) int {
 	for _, w := range warns {
 		log.Warn(w.Key + ": " + w.Message)
 	}
+	// The flag wins when it was typed; otherwise the file's [daemon]
+	// reattach_window sets the window.
+	*reattachWin = reattachWindow(c, *reattachWin, cfg)
 	// A suite install reads the node's model roots through an
 	// extra_model_paths.yaml Berth writes; rewriting it at startup is what a
 	// root change in berth.toml applies on the next start.
