@@ -20,8 +20,13 @@ func TestSourceFilesCarryTheLicenseHeader(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
+		if d.IsDir() {
+			// Installed tool folders are not this repo's source. Without
+			// this, an agent skill's script fails the proof command.
+			switch d.Name() {
+			case ".git", ".agents", ".claude", "node_modules":
+				return filepath.SkipDir
+			}
 		}
 		switch filepath.Ext(path) {
 		case ".go", ".py", ".sh":
