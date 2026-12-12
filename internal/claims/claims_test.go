@@ -192,6 +192,24 @@ func TestWatcherHoldSettles(t *testing.T) {
 	})
 }
 
+// A hold claim names its process for the broker too, so the card memory is
+// counted with the claim and the process is not reported as a stowaway.
+func TestWatcherHoldIsTracked(t *testing.T) {
+	ps := []Proc{{PID: 50, Name: "llama-perplexity", Argv0: "llama-perplexity", Parent: 1,
+		Cmdline: "llama-perplexity -m model.gguf"}}
+	fb := &fakeBroker{held: make(chan struct{}, 4)}
+	w := &Watcher{Cards: []Broker{fb}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Scan: func() ([]Proc, error) { return ps, nil }, holds: map[string]*hold{}}
+	w.Rules = compiled(t, Rule{Name: "quantlab", Cmdline: `llama-perplexity`, Action: ActionHold})
+	w.Tick(context.Background(), time.Now())
+	fb.mu.Lock()
+	got := fb.tracked[50]
+	fb.mu.Unlock()
+	if got != "quantlab" {
+		t.Errorf("tracked = %q, want quantlab", got)
+	}
+}
+
 // A track claim names memory and drains nothing, so its settle time is a
 // contradiction the daemon refuses at load.
 func TestCompileRejectsSettleOnTrack(t *testing.T) {
@@ -222,7 +240,7 @@ func TestWatcherHoldLifecycle(t *testing.T) {
 	if r := fb.asked[0]; r.Priority != broker.Hold || !r.Pinned || r.Engine != "claim:steam-game" {
 		t.Fatalf("request = %+v", r)
 	}
-	if len(fb.tracked) != 1 || fb.tracked[50] != "blender" {
+	if len(fb.tracked) != 3 || fb.tracked[30] != "steam-game" || fb.tracked[40] != "steam-game" || fb.tracked[50] != "blender" {
 		t.Fatalf("tracked = %v", fb.tracked)
 	}
 
