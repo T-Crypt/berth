@@ -18,6 +18,9 @@ has a matching GitHub release whose body comes from its section below.
   `draining` for good. A `/slots` body cut by the read deadline, and a connection that is refused
   or not there yet, now wait and read again like a clean timeout. A genuine refused drain returns
   the lease to `active` (`lease.drain_refused`), and berthd asks again after 30 s. (#386)
+- The re-attach window no longer ends silently. When it ends with runs still due, berthd logs
+  a warning with the number of runs and the window length. `docs/leasing.md` names the
+  `--reattach-window` flag. (#300)
 
 ## [v0.7.0] - 2026-12-07
 
