@@ -444,9 +444,11 @@ A llama.cpp quantize, imatrix or perplexity run is card work like any other. Giv
 it queues and blocks engines in turn:
 
 ```sh
-berth run --as quantlab --priority batch --needs-mib 22000 --wait 15m0s --fail-closed \
+berth run --as quantlab --priority foreground --needs-mib 22000 --wait 15m0s --fail-closed \
   -- llama-quantize model.gguf out.gguf Q4_K_M
 ```
+
+`foreground` drains an engine that holds the card. Add `--pinned` when no drain may interrupt the run.
 
 A run you start outside `berth run` is a stowaway. A `[[claim]]` with `action = "hold"` names those tools and
 holds the card for them, so a scheduled engine waits instead of starting on a full card:
@@ -457,5 +459,5 @@ name    = "quantlab-gpu"
 cmdline = 'llama-(quantize|imatrix|perplexity|bench)(\s|$)'
 action  = "hold"
 settle  = "5s"
-linger  = "30s"
+linger  = "5s"
 ```
