@@ -368,6 +368,10 @@ type lease struct {
 	// runner waits at its boundary with no limit. A higher-priority waiter
 	// that arrives during the drain replaces a looser ceiling.
 	drainMax time.Duration
+	// drainRetryAt is when a drain the runner refused may be asked again.
+	// Until then the lease is active and the scheduler leaves it alone, so
+	// a boundary that stays unreadable cannot spin the drain loop.
+	drainRetryAt time.Time
 	// parkedAt is when the lease became parked; parkedCall is when the
 	// runner said its park call was done (the parked transition waits for
 	// a later card read). resumed marks a waiting lease that came from
@@ -465,6 +469,10 @@ func (l *lease) effectivePrio() Priority {
 // defaultAgeAfter is how long a batch waiter waits before it ranks as
 // interactive when Berth has not measured its engine's start.
 const defaultAgeAfter = 10 * time.Minute
+
+// drainRetryPause is how long a lease the runner refused to drain stays
+// active before the scheduler may ask again. A var so a test can shorten it.
+var drainRetryPause = 30 * time.Second
 
 // ageLimit is how long w waits before it ages: 0 when aging is off, the
 // fixed AgeAfter when set, and otherwise max(10 minutes, four of its
@@ -1348,6 +1356,12 @@ type Drain struct {
 
 func (d Drain) String() string { return d.Reason }
 
+// coolingDown is whether the runner refused this active lease's drain and
+// the pause before the next ask has not ended. b.mu must be held.
+func (l *lease) coolingDown(now time.Time) bool {
+	return l.state == active && l.drainRetryAt.After(now)
+}
+
 // drain asks a holder to give the card back: its runner hears OpDrain with
 // why and stops the engine at the boundary it names (a slot, a job), never
 // mid-request. why is what the holder and the event stream read, so it names
@@ -1355,6 +1369,12 @@ func (d Drain) String() string { return d.Reason }
 // maxWait bounds the boundary wait; 0 leaves it to the runner's drain_max.
 // Called with b.mu held.
 func (b *Broker) drain(l *lease, why string, maxWait time.Duration) {
+	if l.coolingDown(b.now()) {
+		// The runner refused the last ask: leave the engine alone until
+		// the pause ends, so a boundary that stays unreadable cannot
+		// spin the drain loop.
+		return
+	}
 	l.state = draining
 	l.drainMax = maxWait
 	// Its memory goes with the drain: an open lend is dropped, and
@@ -1741,6 +1761,12 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 			// for it to become parked (or fall back to a drain); evicting
 			// it mid-park would throw the park away.
 			pending = append(pending, h)
+		case h.coolingDown(now):
+			// A drain the runner refused: the engine keeps the card. Ask
+			// again once the pause ends instead of hammering the boundary.
+			kept = append(kept, h)
+			keptWhy = fmt.Sprintf("%s keeps the card after a refused drain; asking again in %s",
+				h.engine, h.drainRetryAt.Sub(now).Round(time.Second))
 		case h.pinned || h.prio > wp, wp != Hold && b.inRun(h, now) && !b.inRun(w, now):
 			blockers = append(blockers, h)
 		case wp != Hold && h.inTurn(now):
@@ -1889,6 +1915,25 @@ func (l *Lease) ID() string { return l.l.id }
 // Drains delivers the reason when the broker wants the berth back, and the
 // boundary ceiling a higher-priority preempt puts on it.
 func (l *Lease) Drains() <-chan Drain { return l.l.drainCh }
+
+// DrainRefused is the runner's answer when its drain stopped at a boundary
+// it could not prove safe: the engine keeps the card. The lease returns to
+// active, and the scheduler asks again after drainRetryPause.
+func (l *Lease) DrainRefused(why string) {
+	b := l.b
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if l.l.state != draining {
+		return
+	}
+	l.l.state = active
+	l.l.drainMax = 0
+	l.l.drainRetryAt = b.now().Add(drainRetryPause)
+	b.log.Warn("drain refused", "lease", l.l.id, "engine", l.l.engine, "reason", why)
+	b.emit(proto.Event{Kind: proto.EvDrainRefused, Lease: l.l.id, Engine: l.l.engine, Detail: why})
+	b.notifyWait(b.queue, fmt.Sprintf("%s keeps the card after a refused drain", l.l.engine))
+	b.schedule(b.now())
+}
 
 // Contested is how many bytes squatters held on the card at grant time.
 // Report-only means the grant still happens; it must not happen silently.

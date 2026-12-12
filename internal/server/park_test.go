@@ -11,6 +11,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -51,7 +52,14 @@ func (c *parkCard) Read(context.Context) (gpu.Snapshot, error) {
 
 func parkDaemon(t *testing.T, card gpu.Probe) (string, *broker.Broker) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "berth.sock")
+	// A short directory: Windows rejects a Unix socket path near the
+	// 108-byte sun_path limit, and t.TempDir() puts the test name in it.
+	dir, err := os.MkdirTemp("", "berth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "berth.sock")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	b := broker.New(broker.Config{Poll: 20 * time.Millisecond, DefaultWait: 2 * time.Second,
 		JuggleWindow: -1, Log: log,

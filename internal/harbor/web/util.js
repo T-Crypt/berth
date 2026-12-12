@@ -138,6 +138,7 @@ export function kindWord(kind) {
     case "lease.waiting": return "WAITING";
     case "lease.granted": return "GRANTED";
     case "lease.draining": return "DRAINING";
+    case "lease.drain_refused": return "DRAIN REFUSED";
     case "lease.released": return "RELEASED";
     case "lease.orphaned": return "ORPHANED";
     case "lease.freed": return "FREED";
@@ -214,6 +215,7 @@ const KIND_SI = {
   "lease.granted": "docked",
   "lease.reattached": "docked",
   "lease.draining": "casting-off",
+  "lease.drain_refused": "crit",
   "lease.parking": "parking",
   "lease.parked": "warm",
   "lease.resumed": "docked",
