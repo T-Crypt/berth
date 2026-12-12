@@ -662,16 +662,16 @@ type claimedProc struct {
 	proc  gpu.Proc
 }
 
-// SetClaims takes the claim watcher's latest scan: the processes track
-// claims name (pid -> claim) and the state of every rule, for Status.
+// SetClaims takes the claim watcher's latest scan: the processes track and
+// hold claims name (pid -> claim) and the state of every rule, for Status.
 func (b *Broker) SetClaims(tracked map[int]string, states []proto.Claim) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.tracked, b.claims = tracked, states
 }
 
-// trackedBy is the track claim a process belongs to, if any: the process
-// itself or an ancestor is one the watcher matched.
+// trackedBy is the claim a process belongs to, if any: the process itself
+// or an ancestor is one the watcher matched.
 func (b *Broker) trackedBy(pid int) string {
 	if name, ok := b.tracked[pid]; ok {
 		return name
@@ -1776,6 +1776,16 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 			b.comfyPoke(now, comfy)
 			return false, fmt.Sprintf("waiting for ComfyUI to free its models (%d MiB squatted)",
 				comfyBytes/gpu.MiB), nil
+		}
+		if w.needs == 0 && budget.squat > 0 && b.snap.Total > 0 && !b.snap.Guarded &&
+			b.snap.Free < max(b.cfg.Reserve, 512*gpu.MiB) {
+			// A whole-card engine cannot load into a card that unleased work
+			// has filled: the driver shows almost no free memory, and the
+			// start dies after it takes the lease (#389). Wait like a sized
+			// request, and name what holds the memory.
+			reason := fmt.Sprintf("whole card needed; %d MiB free, squatters hold %d MiB",
+				b.snap.Free/gpu.MiB, budget.squat/gpu.MiB) + b.ownSquat(w.engine)
+			return false, reason, nil
 		}
 		if b.snap.Guarded && w.needs > 0 && sat(b.snap.Free, b.cfg.Reserve) < w.needs {
 			return false, "waiting for driver-confirmed free VRAM", nil
