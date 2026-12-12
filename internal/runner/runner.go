@@ -90,6 +90,10 @@ type Options struct {
 	// yielded reports a yield from inside the running ComfyUI job, which a
 	// drain's boundary wait counts as the job's end. drain sets it.
 	yielded func() bool
+	// drainRefused tells the daemon a drain stopped at a boundary this
+	// run could not prove safe, so the lease goes back to active instead
+	// of staying draining. drain sets it; nil in tests.
+	drainRefused func(string)
 	// Session release is opt-in and uses the same drain ticket as daemon requests.
 	ExitComfyUIIdle      bool
 	ExitComfyUIIdleAfter time.Duration
@@ -216,6 +220,14 @@ func (o Options) pollEvery() time.Duration {
 		return 2 * time.Second
 	}
 	return o.Retry
+}
+
+// refuseDrain tells the daemon this run could not prove a boundary safe,
+// so the lease goes back to active instead of staying draining.
+func (o Options) refuseDrain(why string) {
+	if o.drainRefused != nil {
+		o.drainRefused(why)
+	}
 }
 
 func Run(o Options) int {
@@ -757,13 +769,15 @@ func slotSummary(n int, state string) string {
 
 // slotBoundaryAt waits until the engine at base reports no processing
 // slot, so an unload never cuts an in-flight request off. A host with no
-// boundary at all (404, an unreachable host, a body that is not a slot
-// list) unloads at once and says so. A sick boundary (any other
-// status, a read timeout) waits like a busy one: Berth then has proof work
-// was running and none that it stopped. An engine that exits meanwhile
-// ends the drain. A DrainMax ends it too: after that long the drain goes
-// on to the stop ladder, so a wedged engine that keeps reporting busy
-// holds the card no longer.
+// boundary at all (404, a body that is not a slot list) unloads at once
+// and says so, as does an unreachable host when the run is not
+// fail-closed. A fail-closed run waits for a connection that is refused
+// or not there yet, and refuses for a boundary that answers but cannot be
+// read. A sick boundary (any other status, a read timeout) waits like a
+// busy one: Berth then has proof work was running and none that it
+// stopped. An engine that exits meanwhile ends the drain. A DrainMax ends
+// it too: after that long the drain goes on to the stop ladder, so a wedged
+// engine that keeps reporting busy holds the card no longer.
 func slotBoundaryAt(o Options, base string, done <-chan struct{}, say func(string, ...any)) bool {
 	if base == "" {
 		return true
@@ -780,16 +794,24 @@ func slotBoundaryAt(o Options, base string, done <-chan struct{}, say func(strin
 	wait := &boundaryWait{engine: o.Engine, max: max, refuse: o.FailClosed, ceiling: o.ceiling, because: o.preemptFor}
 	n, err := slotsBusy(url, o.APIKey)
 	if err != nil {
-		if failOpen(err) {
-			if o.FailClosed {
-				say("drain refused: no readable slot boundary; %s keeps its lease", o.Engine)
-				return false
-			}
+		switch {
+		case o.FailClosed && slotsUnreachable(err):
+			// A connection that is refused or not there yet is not proof
+			// the engine has no boundary: an engine that is still starting
+			// looks the same. Wait for it to answer.
+			say("drain: slot boundary not reachable yet (%v); waiting for it to answer", err)
+			wait.note("boundary unreachable", "boundary unreachable")
+		case o.FailClosed && failOpen(err):
+			o.refuseDrain(fmt.Sprintf("no readable slot boundary (%v)", err))
+			say("drain refused: no readable slot boundary; %s keeps its lease", o.Engine)
+			return false
+		case failOpen(err):
 			say("drain: no slot boundary at %s (%v); unloading anyway", url, err)
 			return true
+		default:
+			say("drain: slot boundary unreadable (%v); waiting for it to answer", err)
+			wait.note("boundary unreadable", "boundary unreadable")
 		}
-		say("drain: slot boundary unreadable (%v); waiting for it to answer", err)
-		wait.note("boundary unreadable", "boundary unreadable")
 	} else if n == 0 {
 		return true
 	} else {
@@ -804,11 +826,14 @@ func slotBoundaryAt(o Options, base string, done <-chan struct{}, say func(strin
 		}
 		n, err := slotsBusy(url, o.APIKey)
 		switch {
+		case err != nil && o.FailClosed && slotsUnreachable(err):
+			say("drain: the slot boundary is not reachable yet (%v); waiting", err)
+			wait.note("boundary unreachable", "boundary unreachable")
+		case err != nil && o.FailClosed && failOpen(err):
+			o.refuseDrain(fmt.Sprintf("the slot boundary vanished (%v)", err))
+			say("drain refused: the slot boundary vanished; %s keeps its lease", o.Engine)
+			return false
 		case err != nil:
-			if o.FailClosed && failOpen(err) {
-				say("drain refused: the slot boundary vanished; %s keeps its lease", o.Engine)
-				return false
-			}
 			say("drain: lost the slot boundary (%v); waiting", err)
 			wait.note("boundary unreadable", "boundary unreadable")
 		case n == 0:
@@ -818,6 +843,9 @@ func slotBoundaryAt(o Options, base string, done <-chan struct{}, say func(strin
 			wait.note(slotSummary(n, "busy"), slotSummary(n, "processing"))
 		}
 		if wait.tick(say) {
+			if o.FailClosed {
+				o.refuseDrain("still busy after the drain wait")
+			}
 			return !o.FailClosed
 		}
 	}
@@ -836,7 +864,8 @@ func drainPostBase(raw string) string {
 // slotsErr carries enough of a failed /slots read for slotBoundary to
 // tell "no boundary here" from "boundary sick". A status means the host
 // answered; badBody means the body arrived but is not a slot list;
-// timeout means the read hit its deadline without an answer.
+// timeout means the read hit its deadline without an answer. A status of
+// 0 with neither flag means no HTTP answer arrived at all.
 type slotsErr struct {
 	status  int // HTTP status, 0 when no response arrived
 	badBody bool
@@ -874,12 +903,26 @@ func slotsTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
+// slotsUnreachable reports a read that got no HTTP answer and was not cut
+// by its own deadline: a refused, reset or dropped connection. An engine
+// that is still starting looks the same, so its boundary may yet answer.
+func slotsUnreachable(err error) bool {
+	var se *slotsErr
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.status == 0 && !se.timeout && !se.badBody
+}
+
+// slotsReadTimeout bounds one /slots read. A var so a test can shorten it.
+var slotsReadTimeout = 5 * time.Second
+
 // slotsBusy counts the llama.cpp-style slots that are processing. The
 // counting rule is engines.SlotBusy, the same one the engine reader uses.
 // Failures come back as a *slotsErr so the caller can tell "no boundary"
 // from "sick boundary" (see failOpen).
 func slotsBusy(url, key string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), slotsReadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -901,6 +944,12 @@ func slotsBusy(url, key string) (int, error) {
 		IsProcessing *bool  `json:"is_processing"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&slots); err != nil {
+		// A body cut by the read deadline is a timeout, not a body that
+		// arrived whole and is not a slot list: the engine may answer
+		// the next read.
+		if slotsTimeout(err) || ctx.Err() != nil {
+			return 0, &slotsErr{timeout: true, err: fmt.Errorf("/slots: %w", err)}
+		}
 		return 0, &slotsErr{badBody: true, err: fmt.Errorf("/slots: %w", err)}
 	}
 	if slots == nil {
@@ -1012,6 +1061,9 @@ func drain(o Options, cmd *exec.Cmd, line *leaseLine, done <-chan struct{}, reas
 	if o.ceiling == nil && o.preempt > 0 {
 		o.ceiling = newDrainCeiling(o.preempt, reason)
 		o.preemptFor = reason
+	}
+	o.drainRefused = func(why string) {
+		_ = line.send(proto.Msg{Op: proto.OpDrainRefused, Reason: why})
 	}
 	say("draining %s: %s", o.Engine, reason)
 	line.awaitWake(o.Engine, done, say)

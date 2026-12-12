@@ -532,8 +532,12 @@ func TestSlotsFailOpenKinds(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := dead.URL
 	dead.Close()
-	if _, err := slotsBusy(deadURL, ""); err == nil || !failOpen(err) {
+	_, err := slotsBusy(deadURL, "")
+	if err == nil || !failOpen(err) {
 		t.Fatalf("unreachable should fail open, got %v", err)
+	}
+	if !slotsUnreachable(err) {
+		t.Fatalf("a refused connection is an unreachable boundary, got %v", err)
 	}
 
 	if !slotsTimeout(context.DeadlineExceeded) {
@@ -544,5 +548,11 @@ func TestSlotsFailOpenKinds(t *testing.T) {
 	}
 	if failOpen(&slotsErr{timeout: true, err: context.DeadlineExceeded}) {
 		t.Fatal("a timeout should wait, not fail open")
+	}
+	if slotsUnreachable(&slotsErr{timeout: true, err: context.DeadlineExceeded}) {
+		t.Fatal("a timeout is a reachable host that did not answer in time")
+	}
+	if slotsUnreachable(&slotsErr{badBody: true, err: errors.New("not json")}) {
+		t.Fatal("a bad body is a reachable host with the wrong answer")
 	}
 }

@@ -34,7 +34,11 @@ const (
 	OpGranted  = "granted"  // server: the berth is yours
 	OpRefused  = "refused"  // server: gave up waiting, with the reason
 	OpDrain    = "drain"    // server: give the berth back now
-	OpEvent    = "event"    // server: one event (a reply to OpEvents)
+	// OpDrainRefused: client: the drain stopped at a boundary the runner
+	// could not prove safe, so the engine keeps its lease. The daemon
+	// returns the lease to active and retries after a pause.
+	OpDrainRefused = "drain_refused"
+	OpEvent        = "event" // server: one event (a reply to OpEvents)
 
 	// OpReclaim: client: list (and, with Confirm, stop) the processes on the
 	// card that the named lease, or every stuck and releasing lease, recorded.
@@ -308,6 +312,7 @@ const (
 	EvWaiting        = "lease.waiting"
 	EvGranted        = "lease.granted"
 	EvDraining       = "lease.draining"
+	EvDrainRefused   = "lease.drain_refused" // the runner could not prove a boundary; the lease is active again
 	EvReleased       = "lease.released"
 	EvFreed          = "lease.freed"
 	EvStuck          = "lease.stuck"

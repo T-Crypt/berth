@@ -133,6 +133,7 @@ func (session *comfySession) wait(o Options, done <-chan struct{}, say func(stri
 		if bound > 0 && ((!queueBad.IsZero() && time.Since(queueBad) >= bound) ||
 			(!histBad.IsZero() && idleNow && time.Since(histBad) >= bound)) {
 			if o.FailClosed {
+				o.refuseDrain(fmt.Sprintf("no readable ComfyUI boundary within %s", bound))
 				say("drain refused: no readable ComfyUI boundary within %s; %s keeps its lease", bound, o.Engine)
 				return false
 			}
@@ -145,6 +146,9 @@ func (session *comfySession) wait(o Options, done <-chan struct{}, say func(stri
 		}
 		// DrainMax bounds a requested drain, not the first-job detector.
 		if !o.ExitComfyUIIdle && wait.tick(say) {
+			if o.FailClosed {
+				o.refuseDrain("still busy after the drain wait")
+			}
 			return !o.FailClosed
 		}
 		select {
