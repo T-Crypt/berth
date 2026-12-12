@@ -228,6 +228,35 @@ warn = 0.75
 	}
 }
 
+// [daemon] reattach_window sets the restart window, resolves to the default,
+// and rejects a negative value.
+func TestDaemonReattachWindow(t *testing.T) {
+	c, err := Load(write(t, "[daemon]\nreattach_window = \"30s\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Daemon.ReattachWindow.Duration != 30*time.Second {
+		t.Errorf("reattach window = %s, want 30s", c.Daemon.ReattachWindow.Duration)
+	}
+	c, err = Load(write(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Daemon.ReattachWindow.Duration != DefaultReattachWindow {
+		t.Errorf("default reattach window = %s, want %s", c.Daemon.ReattachWindow.Duration, DefaultReattachWindow)
+	}
+	if _, err := Load(write(t, "[daemon]\nreattach_window = \"-1s\"\n")); err == nil || !strings.Contains(err.Error(), "daemon.reattach_window") {
+		t.Errorf("negative reattach window: err = %v, want a daemon.reattach_window error", err)
+	}
+	_, warns, err := Check(write(t, "[daemon]\nreattach_window = \"500ms\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 1 || warns[0].Key != "daemon.reattach_window" {
+		t.Errorf("warnings = %v, want one daemon.reattach_window warning", warns)
+	}
+}
+
 func TestGatewayKeysValidated(t *testing.T) {
 	_, err := Load(write(t, `
 [[engine]]

@@ -55,7 +55,8 @@
   run records its engine from the moment the engine starts, so a daemon that comes up while
   a run has not yet noticed the old one went away still sees that engine. For 15 s after a
   start the daemon grants nothing new while such engines are still due back, so nothing is
-  loaded onto a card an engine already holds.
+  loaded onto a card an engine already holds. `--reattach-window` sets that time, and
+  `[daemon] reattach_window` in `berth.toml` sets the default.
 - **ComfyUI at a job boundary.** `--drain-comfyui` waits until ComfyUI's queue is empty
   before stopping it; a job in progress is never cut off.
 - **No juggling.** Two engines at the same priority drain each other: the last one asked for

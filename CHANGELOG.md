@@ -6,6 +6,12 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- `[daemon] reattach_window` in `berth.toml` sets how long a starting daemon holds new
+  grants while runs from the last daemon are due back. `--reattach-window` still overrides
+  it. (#300)
+
 ### Fixed
 
 - A `--fail-closed` drain that cannot prove a slot or job boundary no longer leaves its lease
