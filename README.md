@@ -20,8 +20,9 @@ after the GPU driver reports the memory free.
 
 One Go binary. No cloud account. Nothing else to install.
 
-> **Status: alpha.** Berth runs daily on an RTX 4090 beside llama-swap, NInfer, Strata, ComfyUI
-> and games. The [platforms](#platforms) table lists what is tested, and the
+> **Status: beta.** Berth runs daily on an RTX 4090 beside llama-swap, NInfer, Strata, ComfyUI
+> and games. Linux with NVIDIA is the supported path; AMD, Windows, multi-GPU and VFIO stay
+> experimental. The [platforms](#platforms) table lists what is tested, and the
 > [roadmap](docs/roadmap.md) lists what is next and what Berth will not do.
 
 Berth governs one machine, not a fleet: one to eight GPUs in a workstation or small server. It is

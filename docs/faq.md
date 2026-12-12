@@ -10,7 +10,7 @@ neither tool started. See [Berth and llama-swap](https://github.com/T-Crypt/bert
 **Can a 700B model take turns on a 24 GB card?** No. Berth gives each engine the whole card in
 turn, or a sized share with `--needs-mib`; it doesn't make a model fit that doesn't.
 
-**How reliable is it?** Alpha. It runs every day on the author's RTX 4090 workstation, and v0.3
+**How reliable is it?** Beta. It runs every day on the author's RTX 4090 workstation, and v0.3
 added `contrib/chaos`, the swap bench and the [tested hardware](benchmarks.md#tested-hardware) table so you can
 check it on yours.
 
