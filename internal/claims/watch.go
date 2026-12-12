@@ -100,13 +100,16 @@ func (w *Watcher) Tick(ctx context.Context, now time.Time) {
 	for i := range w.Rules {
 		r := &w.Rules[i]
 		m := matches[r.Name]
+		// Every claim names its processes: a hold's memory is counted
+		// with the claim, not as a stowaway beside it.
+		for _, p := range m {
+			tracked[p.PID] = r.Name
+		}
 		st := proto.Claim{Name: r.Name, Action: r.Action, Builtin: r.Builtin, Active: len(m) > 0,
 			PIDs: pids(m), Procs: names(m)}
 		switch r.Action {
 		case ActionTrack:
-			for _, p := range m {
-				tracked[p.PID] = r.Name
-			}
+			// tracked above, for every claim
 		case ActionHold:
 			h := w.holds[r.Name]
 			switch {
