@@ -41,6 +41,9 @@
   holding plus 512 MiB for its load, so you never type or update a number. The first run takes the whole card,
   because nothing is measured yet. The grant in `berth events` says which size it used. A run that grows past its
   size still counts at what the driver measures, so a waiter never gets memory the engine holds.
+  A whole-card request on a card that unleased work has filled waits until the driver shows at
+  least 512 MiB free, and the wait reason names the squatters. It is the same rule as a sized
+  request.
 - **Several cards.** One berthd governs every card by default. A foreground request on one card never drains a
   holder on another. `berth run --gpu gpu1` puts a lease on one card, and `--gpu gpu0,gpu1` holds one lease on
   both (see [Choose and name cards](#choose-and-name-cards) and [Training runs](#training-runs)). A running game
@@ -434,3 +437,25 @@ A pin does not stop memory taken outside Berth. A game started on a leased card 
 still allocates memory, and that can run the training out of memory. Keep the card that drives your display out of
 `--gpu`. A crash or a power cut needs checkpoints. With Hugging Face's `Trainer`, set `save_steps` and resume with
 `trainer.train(resume_from_checkpoint=True)`.
+
+### Quantize and evaluate locally
+
+A llama.cpp quantize, imatrix or perplexity run is card work like any other. Give it a lease with `berth run` so
+it queues and blocks engines in turn:
+
+```sh
+berth run --as quantlab --priority batch --needs-mib 22000 --wait 15m0s --fail-closed \
+  -- llama-quantize model.gguf out.gguf Q4_K_M
+```
+
+A run you start outside `berth run` is a stowaway. A `[[claim]]` with `action = "hold"` names those tools and
+holds the card for them, so a scheduled engine waits instead of starting on a full card:
+
+```toml
+[[claim]]
+name    = "quantlab-gpu"
+cmdline = 'llama-(quantize|imatrix|perplexity|bench)(\s|$)'
+action  = "hold"
+settle  = "5s"
+linger  = "30s"
+```

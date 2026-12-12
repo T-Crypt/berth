@@ -645,6 +645,42 @@ func TestEmptyHoldersBigSquatWaits(t *testing.T) {
 	}
 }
 
+// #389: a whole-card request on a card unleased work has filled waits,
+// like a sized request: the engine cannot load into the last 256 MiB.
+func TestWholeCardWaitsOnAFullSquattedCard(t *testing.T) {
+	b, c, _ := setup(t, procs.Map{})
+	c.set(gpu.Proc{PID: 9, Name: "llama-perplexity", Used: 23*GiB + 768*gpu.MiB})
+	b.Tick(context.Background())
+
+	reasons := make(chan string, 8)
+	ch := make(chan result, 1)
+	go func() {
+		l, err := b.Acquire(context.Background(), Request{Engine: "whole"}, func(s string) { reasons <- s })
+		ch <- result{l, err}
+	}()
+	pending(t, ch)
+	select {
+	case why := <-reasons:
+		for _, want := range []string{"whole card needed", "squatters hold"} {
+			if !strings.Contains(why, want) {
+				t.Fatalf("wait reason %q lacks %q", why, want)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waiter heard no reason")
+	}
+	if st := b.Status(); len(st.Leases) != 0 {
+		t.Fatalf("leases = %+v, want none: a whole-card engine must not start on a full card", st.Leases)
+	}
+
+	// The unleased work leaves; the driver shows the card free and the
+	// waiter grants.
+	c.set()
+	b.Tick(context.Background())
+	l := must(t, ch)
+	l.Release()
+}
+
 // Item 2: a sized grant that still fits despite squatters grants, and the
 // contested counter records the residual fit.
 func TestEmptyHoldersSmallSquatStillGrants(t *testing.T) {
