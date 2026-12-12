@@ -200,3 +200,29 @@ func TestOrphanSaysWhetherItsBerthRunIsAlive(t *testing.T) {
 		})
 	}
 }
+
+// #300: the window used to end silently, so a run that failed to re-attach
+// left an engine on the card and no line saying why the grants had started.
+// The daemon warns once when the window ends with runs still due.
+func TestReattachWindowLapseIsLoggedOnce(t *testing.T) {
+	b, _, _ := setup(t, procs.Fake{Starts: map[int]uint64{100: 1}})
+	var buf bytes.Buffer
+	b.log = slog.New(slog.NewTextHandler(&buf, nil))
+	b.cfg.RunsDir = t.TempDir()
+	b.cfg.ReattachWindow = time.Nanosecond
+	if _, err := runs.Write(b.cfg.RunsDir, runs.Record{
+		Engine: "qwen-3.8-27b", PID: 100, Start: 1, Started: time.Now(), Reason: runs.ReasonLost,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	b.Tick(context.Background())
+	const want = "re-attach window lapsed with runs still due"
+	if got := buf.String(); !strings.Contains(got, want) || !strings.Contains(got, "runs=1") {
+		t.Fatalf("log = %q, want the lapsed window and the run count", got)
+	}
+	b.Tick(context.Background())
+	if n := strings.Count(buf.String(), want); n != 1 {
+		t.Fatalf("lapse warning printed %d times, want once", n)
+	}
+}
