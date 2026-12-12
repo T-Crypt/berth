@@ -662,16 +662,16 @@ type claimedProc struct {
 	proc  gpu.Proc
 }
 
-// SetClaims takes the claim watcher's latest scan: the processes track
-// claims name (pid -> claim) and the state of every rule, for Status.
+// SetClaims takes the claim watcher's latest scan: the processes track and
+// hold claims name (pid -> claim) and the state of every rule, for Status.
 func (b *Broker) SetClaims(tracked map[int]string, states []proto.Claim) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.tracked, b.claims = tracked, states
 }
 
-// trackedBy is the track claim a process belongs to, if any: the process
-// itself or an ancestor is one the watcher matched.
+// trackedBy is the claim a process belongs to, if any: the process itself
+// or an ancestor is one the watcher matched.
 func (b *Broker) trackedBy(pid int) string {
 	if name, ok := b.tracked[pid]; ok {
 		return name
