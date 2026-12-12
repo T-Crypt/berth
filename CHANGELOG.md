@@ -12,6 +12,11 @@ has a matching GitHub release whose body comes from its section below.
   grants while runs from the last daemon are due back. `--reattach-window` still overrides
   it. (#300)
 
+### Changed
+
+- Berth is beta. Linux with NVIDIA is the supported path; AMD, Windows, multi-GPU and VFIO
+  stay experimental.
+
 ### Fixed
 
 - A whole-card grant waits when unleased work leaves less than 512 MiB free, and the wait
