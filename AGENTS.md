@@ -6,7 +6,7 @@ the holder is drained, Berth waits until the driver reports the memory free, the
 admits the next engine. Processes holding VRAM without a lease are stowaways,
 reported, never touched. Linux + NVIDIA; Linux AMD discrete RDNA3/RDNA4 and Phoenix
 APU (780M) support is experimental. APU leases are exclusive, with separate reserved
-UMA VRAM/GTT accounting and host-RAM admission checks; APU parking is not supported. Alpha.
+UMA VRAM/GTT accounting and host-RAM admission checks; APU parking is not supported. Beta.
 
 ## Commands
 
