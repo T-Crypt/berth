@@ -87,6 +87,10 @@ func containerID(r io.Reader) (string, bool) {
 	return "", false
 }
 
+// ContainerFromCgroup is Container read from the text of a cgroup file
+// instead of /proc/<pid>/cgroup.
+func ContainerFromCgroup(r io.Reader) (string, bool) { return containerID(r) }
+
 // containerLine reads the path part of one cgroup line: a container id back
 // when the path names one of the known runtime shapes. It scans from the
 // innermost segment out, so a Docker container inside a Proxmox LXC is the

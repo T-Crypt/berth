@@ -98,7 +98,7 @@ card, and llama-swap runs under it.
 - Games take the card while you play. Berth drains AI engines until you quit.
 - Berth detects Steam, Lutris and gamescope games on Linux, and Steam, Epic, GOG, EA, Ubisoft, Xbox and Battle.net games on Windows.
 - Berth counts the VRAM Blender, DaVinci Resolve, OBS, Kdenlive, Premiere and After Effects use, without a stowaway report.
-- `[[claim]]` in `berth.toml` covers anything else, by name, command line or launcher.
+- `[[claim]]` in `berth.toml` covers anything else, by name, command line, launcher or container (a Proxmox LXC as `lxc:101`).
 - `berth hold` frees the card for a call or a game. Ctrl-C gives it back.
 - `berth train` locks one or more cards for a training run. berthd refuses other requests until it exits.
 - `berth run --pinned` keeps an app on the card and lets it share.

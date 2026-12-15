@@ -1118,6 +1118,27 @@ gpu  = "gpu1,0000:41:00.0"
 	}
 }
 
+// #128: container on a [[claim]] reaches the rule, and a rule may match on
+// container alone.
+func TestClaimContainerKey(t *testing.T) {
+	c, err := Load(write(t, `
+[[claim]]
+name      = "ct101"
+container = ["lxc:101", "3f2a9c1b0d4e*"]
+action    = "track"
+`))
+	if err != nil {
+		t.Fatalf("container claim refused: %v", err)
+	}
+	rules, err := c.ClaimRules()
+	if err != nil || rules[0].Name != "ct101" || strings.Join(rules[0].Container, ",") != "lxc:101,3f2a9c1b0d4e*" {
+		t.Fatalf("claim container not carried to the rule: %+v, %v", rules, err)
+	}
+	if _, err := Load(write(t, "[[claim]]\nname = \"ct\"\ncontainer = [\"lxc:[1\"]\n")); err == nil || !strings.Contains(err.Error(), "bad glob") {
+		t.Errorf("bad container glob: got %v, want a bad glob error", err)
+	}
+}
+
 // One model may be served on two cards, one engine on each, so a per-card
 // gateway URL can reach either. Two engines that serve it on the same card,
 // or where one names no card, still conflict.

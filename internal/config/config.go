@@ -305,10 +305,14 @@ type ClaimRule struct {
 	Not     string   `toml:"not_cmdline,omitempty" json:"not_cmdline,omitempty" yaml:"not_cmdline,omitempty"`
 	Parent  []string `toml:"parent,omitempty" json:"parent,omitempty" yaml:"parent,omitempty"`
 	// ParentCmdline is a regex the matched parent's command line must match too.
-	ParentCmdline string   `toml:"parent_cmdline,omitempty" json:"parent_cmdline,omitempty" yaml:"parent_cmdline,omitempty"`
-	Action        string   `toml:"action,omitempty" json:"action,omitempty" yaml:"action,omitempty"`
-	NeedsMiB      uint64   `toml:"needs_mib,omitzero" json:"needs_mib,omitempty" yaml:"needs_mib,omitempty"`
-	Linger        Duration `toml:"linger,omitempty" json:"linger,omitempty" yaml:"linger,omitempty"`
+	ParentCmdline string `toml:"parent_cmdline,omitempty" json:"parent_cmdline,omitempty" yaml:"parent_cmdline,omitempty"`
+	// Container is globs on the id of the container a process runs in:
+	// "lxc:101" for a Proxmox LXC container, a docker, podman or containerd
+	// id ("3f2a9c1b0d4e*" for a short one). Linux only.
+	Container []string `toml:"container,omitempty" json:"container,omitempty" yaml:"container,omitempty"`
+	Action    string   `toml:"action,omitempty" json:"action,omitempty" yaml:"action,omitempty"`
+	NeedsMiB  uint64   `toml:"needs_mib,omitzero" json:"needs_mib,omitempty" yaml:"needs_mib,omitempty"`
+	Linger    Duration `toml:"linger,omitempty" json:"linger,omitempty" yaml:"linger,omitempty"`
 	// Settle is how long a hold's process must last before it drains the
 	// card, so a helper that lives a few seconds never takes it. Hold only.
 	Settle Duration `toml:"settle,omitempty" json:"settle,omitempty" yaml:"settle,omitempty"`
@@ -325,7 +329,7 @@ func (c *Config) ClaimRules() ([]claims.Rule, error) {
 	names := map[string]bool{}
 	for _, r := range c.Claim {
 		rule := claims.Rule{Name: r.Name, Exe: r.Exe, Cmdline: r.Cmdline, Not: r.Not, Parent: r.Parent, ParentCmdline: r.ParentCmdline,
-			Action: r.Action, NeedsMiB: r.NeedsMiB, Linger: r.Linger.Duration, Settle: r.Settle.Duration, GPU: r.GPU}
+			Container: r.Container, Action: r.Action, NeedsMiB: r.NeedsMiB, Linger: r.Linger.Duration, Settle: r.Settle.Duration, GPU: r.GPU}
 		if err := rule.Compile(); err != nil {
 			return nil, err
 		}
