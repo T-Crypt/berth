@@ -11,6 +11,9 @@ has a matching GitHub release whose body comes from its section below.
 - `[daemon] reattach_window` in `berth.toml` sets how long a starting daemon holds new
   grants while runs from the last daemon are due back. `--reattach-window` still overrides
   it. (#300)
+- `container` on a `[[claim]]` matches the container a process runs in, by globs on the id its
+  cgroup names: `lxc:101` for a Proxmox LXC container, or a docker, podman or containerd id
+  (`"3f2a9c1b0d4e*"` for a short one). Linux only. (#128)
 
 ### Changed
 

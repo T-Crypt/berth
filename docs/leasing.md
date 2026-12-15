@@ -186,7 +186,19 @@
 
   A rule can also match `exe` names (globs, `.exe` optional), a launcher `parent` (with
   `parent_cmdline`, a regex that launcher's own command line must match too), and exclude with
-  `not_cmdline`. The built-in Steam rule matches Steam's `reaper` only when it runs as
+  `not_cmdline`. On Linux, `container` matches the container a process runs in, by globs on the id
+  its cgroup names: `lxc:<vmid>` for a Proxmox LXC container, the 64-hex id for docker, podman and
+  containerd (`"3f2a9c1b0d4e*"` for a short id). Docker inside an LXC is the docker container.
+
+  ```toml
+  [[claim]]
+  name      = "ct101-ollama"
+  exe       = ["ollama"]
+  container = ["lxc:101"]    # only the ollama inside CT 101, not one on the host
+  action    = "track"
+  ```
+
+  The built-in Steam rule matches Steam's `reaper` only when it runs as
   `reaper SteamLaunch AppId=...`, so the REAPER DAW, also named `reaper`, holds nothing.
 - **`berth hold [--for 2h] [--reason game]`** takes the card for you. It is a pinned lease at
   the top priority, so nothing drains it, and it ends on Ctrl-C, after `--for`, or when the

@@ -4,8 +4,8 @@
 // Package claims turns work Berth does not run into claims on the card, so a
 // game, a render or a capture is never lost in the shuffle between engines.
 //
-// A rule matches running processes by name, command line or launcher
-// ancestor. Its action is one of:
+// A rule matches running processes by name, command line, launcher
+// ancestor or container. Its action is one of:
 //
 //   - hold: while a match runs, berthd holds the card for it (a pinned lease
 //     at hold priority), so engines are drained and none starts until the
@@ -23,10 +23,12 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/gpu"
+	"github.com/T-Crypt/berth/internal/procs"
 )
 
 const (
@@ -50,9 +52,13 @@ type Rule struct {
 	// match, for a launcher whose name another program shares (Steam's
 	// reaper and the REAPER DAW are both "reaper").
 	ParentCmdline string
-	Action        string        // hold | track
-	NeedsMiB      uint64        // hold only: 0 = the whole card
-	Linger        time.Duration // hold only: 0 = DefaultLinger
+	// Container is globs on the id of the container a process runs in, as
+	// its cgroup names it: lxc:<vmid> for a Proxmox LXC container, the
+	// 64-hex id for docker, podman and containerd. Linux only.
+	Container []string
+	Action    string        // hold | track
+	NeedsMiB  uint64        // hold only: 0 = the whole card
+	Linger    time.Duration // hold only: 0 = DefaultLinger
 	// Settle is how long a match must last before a hold starts, so a process
 	// that lives a few seconds (a screenshot harness, a launcher probe) never
 	// drains the holder. 0 = start on the first match. Hold only.
@@ -77,7 +83,13 @@ type Proc struct {
 	Argv0   string // base name of argv[0]
 	Cmdline string // argv joined with spaces
 	Parent  int
+	// Container is the id of the container the process runs in, "" on the
+	// host. Match fills it only when a rule matches on container.
+	Container string
 }
+
+// containerOf reads a process's container id; tests swap it.
+var containerOf = procs.Container
 
 // Builtin is the pack that ships on (berth.toml `[claims] builtin = false`
 // turns it off). Games hold the card; creative and capture apps are tracked.
@@ -137,10 +149,10 @@ func (r *Rule) Compile() error {
 	if r.Settle > 0 && r.Action != ActionHold {
 		return fmt.Errorf("claim %q: settle names how long a hold waits before it drains; a %s claim drains nothing", r.Name, r.Action)
 	}
-	if len(r.Exe) == 0 && r.Cmdline == "" && len(r.Parent) == 0 {
-		return fmt.Errorf("claim %q: give exe, cmdline or parent to match on", r.Name)
+	if len(r.Exe) == 0 && r.Cmdline == "" && len(r.Parent) == 0 && len(r.Container) == 0 {
+		return fmt.Errorf("claim %q: give exe, cmdline, parent or container to match on", r.Name)
 	}
-	for _, g := range append(append([]string{}, r.Exe...), r.Parent...) {
+	for _, g := range slices.Concat(r.Exe, r.Parent, r.Container) {
 		if _, err := path.Match(strings.ToLower(g), ""); err != nil {
 			return fmt.Errorf("claim %q: bad glob %q: %v", r.Name, g, err)
 		}
@@ -187,6 +199,9 @@ func (r *Rule) Matches(p Proc, table map[int]Proc) bool {
 	if r.not != nil && r.not.MatchString(p.Cmdline) {
 		return false
 	}
+	if len(r.Container) > 0 && !globAny(r.Container, p.Container) {
+		return false
+	}
 	if len(r.Parent) > 0 {
 		found := false
 		seen := map[int]bool{p.PID: true}
@@ -231,6 +246,14 @@ func globAny(globs []string, name string) bool {
 // Match returns, per rule name, the processes it matches. A process is the
 // first matching rule's only, so two rules never claim the same work twice.
 func Match(rules []Rule, ps []Proc) map[string][]Proc {
+	if slices.ContainsFunc(rules, func(r Rule) bool { return len(r.Container) > 0 }) {
+		ps = slices.Clone(ps)
+		for i := range ps {
+			if ps[i].Container == "" {
+				ps[i].Container, _ = containerOf(ps[i].PID)
+			}
+		}
+	}
 	table := make(map[int]Proc, len(ps))
 	for _, p := range ps {
 		table[p.PID] = p

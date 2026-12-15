@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/T-Crypt/berth/internal/broker"
+	"github.com/T-Crypt/berth/internal/procs"
 	"github.com/T-Crypt/berth/internal/proto"
 )
 
@@ -84,6 +85,93 @@ func TestCmdlineAndFirstRuleWins(t *testing.T) {
 	}
 }
 
+// cgroups is what /proc/<pid>/cgroup reads for each process in
+// containerProcs, from a PVE 9.2 host on cgroup v2 (#128) and the docker,
+// podman and containerd shapes Berth already parses.
+var cgroups = map[int]string{
+	100: "0::/lxc/100/ns/init.scope\n",
+	101: "0::/lxc/100/ns/system.slice/cron.service\n",
+	102: "0::/lxc.monitor/100\n",
+	103: "0::/lxc/100/ns/system.slice/docker-" + dockerID + ".scope\n",
+	104: "0::/lxc/101/ns/system.slice/ollama.service\n",
+	105: "0::/user.slice/user-1000.slice/session-2.scope\n",
+	106: "12:memory:/docker/" + strings.Repeat("ab", 32) + "\n0::/\n",
+	107: "0::/machine.slice/libpod-" + strings.Repeat("cd", 32) + ".scope/container\n",
+	108: "0::/kubepods.slice/cri-containerd-" + strings.Repeat("ef", 32) + ".scope\n",
+}
+
+const dockerID = "3f2a9c1b0d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a"
+
+var containerProcs = []Proc{
+	{PID: 100, Name: "init", Argv0: "init", Parent: 102, Cmdline: "/sbin/init"},
+	{PID: 101, Name: "cron", Argv0: "cron", Parent: 100, Cmdline: "/usr/sbin/cron -f"},
+	{PID: 102, Name: "lxc-start", Argv0: "lxc-start", Parent: 1, Cmdline: "/usr/bin/lxc-start -F -n 100"},
+	{PID: 103, Name: "python3", Argv0: "python3", Parent: 1, Cmdline: "python3 train.py"},
+	{PID: 104, Name: "ollama", Argv0: "ollama", Parent: 1, Cmdline: "/usr/local/bin/ollama serve"},
+	{PID: 105, Name: "ollama", Argv0: "ollama", Parent: 1, Cmdline: "ollama serve"},
+	{PID: 106, Name: "vllm", Argv0: "python3", Parent: 1, Cmdline: "python3 -m vllm.entrypoints.openai.api_server"},
+	{PID: 107, Name: "comfyui", Argv0: "python", Parent: 1, Cmdline: "python main.py"},
+	{PID: 108, Name: "triton", Argv0: "tritonserver", Parent: 1, Cmdline: "tritonserver"},
+}
+
+// fakeCgroups points the container lookup at cgroups for one test.
+func fakeCgroups(t *testing.T) {
+	t.Helper()
+	old := containerOf
+	t.Cleanup(func() { containerOf = old })
+	containerOf = func(pid int) (string, bool) {
+		cg, ok := cgroups[pid]
+		if !ok {
+			t.Errorf("container lookup for pid %d, which has no cgroup fixture", pid)
+			return "", false
+		}
+		return procs.ContainerFromCgroup(strings.NewReader(cg))
+	}
+}
+
+// #128: a rule matches on the container a process runs in, read from its
+// cgroup. lxc-start's monitor is not in the container; docker inside an LXC
+// is the docker container, not the LXC.
+func TestContainerMatches(t *testing.T) {
+	fakeCgroups(t)
+	for _, tt := range []struct {
+		name string
+		rule Rule
+		want []int
+	}{
+		{"one lxc", Rule{Name: "ct100", Container: []string{"lxc:100"}}, []int{100, 101}},
+		{"any lxc", Rule{Name: "lxc", Container: []string{"LXC:*"}}, []int{100, 101, 104}},
+		{"exe in an lxc", Rule{Name: "ollama", Exe: []string{"ollama"}, Container: []string{"lxc:101"}}, []int{104}},
+		{"cmdline in an lxc", Rule{Name: "ct100-init", Cmdline: `^/sbin/init`, Container: []string{"lxc:100"}}, []int{100}},
+		{"docker in an lxc, short id", Rule{Name: "docker", Container: []string{"3f2a9c1b0d4e*"}}, []int{103}},
+		{"docker v1, full id", Rule{Name: "v1", Container: []string{strings.Repeat("ab", 32)}}, []int{106}},
+		{"podman and containerd", Rule{Name: "oci", Container: []string{"cdcd*", "efef*"}}, []int{107, 108}},
+		{"no such container", Rule{Name: "none", Container: []string{"lxc:999"}}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Match(compiled(t, tt.rule), containerProcs)
+			if got := pids(m[tt.rule.Name]); !slices.Equal(got, tt.want) {
+				t.Fatalf("%s matched %v, want %v", tt.rule.Name, got, tt.want)
+			}
+		})
+	}
+	// Match reads containers into its own copy, never the caller's slice.
+	if containerProcs[0].Container != "" {
+		t.Fatalf("Match wrote %q into the caller's process", containerProcs[0].Container)
+	}
+}
+
+// The scan reads no cgroup unless a rule matches on container.
+func TestContainerNotReadWithoutARule(t *testing.T) {
+	old := containerOf
+	t.Cleanup(func() { containerOf = old })
+	containerOf = func(pid int) (string, bool) {
+		t.Fatalf("container read for pid %d with no container rule", pid)
+		return "", false
+	}
+	Match(compiled(t, Builtin()...), containerProcs)
+}
+
 func TestCompileRejects(t *testing.T) {
 	for _, r := range []Rule{
 		{},
@@ -91,6 +179,7 @@ func TestCompileRejects(t *testing.T) {
 		{Name: "x", Exe: []string{"a"}, Action: "kill"},
 		{Name: "x", Cmdline: "("},
 		{Name: "x", Exe: []string{"["}},
+		{Name: "x", Container: []string{"lxc:[1"}},
 		{Name: "x", Exe: []string{"a"}, ParentCmdline: "SteamLaunch"},
 		{Name: "x", Parent: []string{"reaper"}, ParentCmdline: "("},
 		{Name: "x", Exe: []string{"a"}, GPU: "card 1"},

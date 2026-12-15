@@ -142,6 +142,7 @@ action = "hold"           # hold: drain engines while it runs; track: just name 
 linger = "30s"
 settle = "5s"             # hold only: wait this long before draining; a short helper never takes the card
 gpu = "gpu1"              # hold only this card on a node with several; default every card
+# container = ["lxc:101"] # Linux: only processes in this container (lxc:<vmid>, or a docker id glob)
 
 [claims]
 builtin = true            # false turns the built-in pack off
