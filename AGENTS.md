@@ -24,8 +24,12 @@ Run from the repo root (a worktree):
     # build the binary (quick start: README.md)
     go build -o ~/.local/bin/berth ./cmd/berth
 
-CI (`.github/workflows/ci.yml`) runs exactly those commands, in that order, on Linux, and a
-`windows` job runs build, vet and `go test ./...` on windows-latest. A test that starts a Unix
+    # packages and image, only when you change contrib/packaging or the units (needs Docker, amd64)
+    contrib/packaging/check.sh
+
+CI (`.github/workflows/ci.yml`) runs the proof, Windows build and lint commands on Linux in its
+`check` job, a `packages` job runs `contrib/packaging/check.sh`, and a `windows` job runs build, vet
+and `go test ./...` on windows-latest. A test that starts a Unix
 program or relies on Unix signals carries `//go:build unix`; everything else must pass on both. Keep the
 local proof command green before opening a PR; CI must end green at merge.
 
@@ -83,7 +87,8 @@ local proof command green before opening a PR; CI must end green at merge.
   never in CI.
 - `contrib/` — systemd user units (and `units.go`, which embeds them for `berth service install`),
   the llama-swap patch, INTEGRATION.md, `chaos/` (the failure scenarios), `bench/` (the swap
-  benchmark), `windows/` (the Windows checklist).
+  benchmark), `windows/` (the Windows checklist), `packaging/` (the deb, rpm and Arch packages, the
+  container image, and `check.sh`, which builds and installs them all).
 
 ## License header
 
@@ -119,7 +124,8 @@ fails without them.
 ## Do not touch
 
 - No package managers (Makefile, Taskfile, npm) and no JS CI stage; the native Go
-  toolchain is the only harness. `test/ui` Playwright checks stay dev-only.
+  toolchain is the only harness. `test/ui` Playwright checks stay dev-only. The packages and the
+  image are release artifacts: `contrib/packaging` wraps binaries that `go build` made.
 - Do not swap `modernc.org/sqlite` for a CGO sqlite driver; pure Go is a hard
   requirement.
 - Do not pin a different Go or linter version than CI does: Go comes from `go.mod`

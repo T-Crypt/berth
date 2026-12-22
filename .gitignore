@@ -13,6 +13,9 @@ bin/
 /berth
 /berth.exe
 
+# release artifacts, when contrib/packaging builds into the tree
+/dist/
+
 # mkdocs build output
 /site/
 

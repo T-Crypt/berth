@@ -4,7 +4,8 @@
 
 Only the latest minor release gets security fixes. If the latest release is
 v0.6.1, fixes go into v0.6.x; older minor releases are not patched. Upgrade with
-`berth update`, or download the latest release from GitHub.
+`berth update`, or download the latest release from GitHub. If a deb, rpm or
+Arch package installed Berth, install the new package file.
 
 ## Reporting a vulnerability
 

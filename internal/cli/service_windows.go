@@ -82,6 +82,8 @@ func unitTaskXML(u Unit, taskUser string) (string, error) {
 // liveUnitDir is where the task XML files wait while schtasks reads them.
 func liveUnitDir() (string, error) { return os.TempDir(), nil }
 
+const vendorUnitDir = "" // no package ships units here
+
 // currentUser is the user the logon tasks run as: the one who installed
 // them. Empty when it cannot be read, in which case the tasks name no
 // user and Task Scheduler runs them as the installer.

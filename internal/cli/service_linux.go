@@ -24,6 +24,18 @@ func liveUnitDir() (string, error) {
 	return filepath.Join(home, ".config", "systemd", "user"), nil
 }
 
+// vendorUnitDir is where the deb, rpm and Arch packages put the units.
+const vendorUnitDir = "/usr/lib/systemd/user"
+
+// vendorUnit is a package's file for the unit, when there is one.
+func (o serviceOps) vendorUnit(name string) (string, bool) {
+	if o.vendorDir == "" {
+		return "", false
+	}
+	path := filepath.Join(o.vendorDir, name+".service")
+	return path, fileExists(path)
+}
+
 // unitPath is one unit's file in the user's systemd directory.
 func (o serviceOps) unitPath(name string) (string, error) {
 	dir, err := o.unitDir()
@@ -95,6 +107,10 @@ func serviceInstall(ctx context.Context, ops serviceOps, unitsList []Unit, dryRu
 					}
 					row.BackedUp = bak
 				}
+				// A fresh account has no user unit directory yet.
+				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+					return nil, Systemf("create %s: %v", filepath.Dir(target), err)
+				}
 				if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
 					return nil, Systemf("write %s: %v", target, err)
 				}
@@ -122,7 +138,8 @@ func serviceInstall(ctx context.Context, ops serviceOps, unitsList []Unit, dryRu
 
 // serviceUninstall asks systemd to stop the units, removes their files and
 // tells systemd about it. A unit that was never installed is reported, not
-// an error.
+// an error. A unit file that a package put in the vendor directory belongs
+// to the package manager: the unit is stopped and disabled, the file stays.
 func serviceUninstall(ctx context.Context, ops serviceOps, unitsList []Unit, dryRun bool) (*serviceDoc, *Error) {
 	doc := &serviceDoc{DryRun: dryRun, Units: make([]serviceUnit, 0, len(unitsList)), Commands: []string{}}
 	for _, u := range unitsList {
@@ -132,6 +149,20 @@ func serviceUninstall(ctx context.Context, ops serviceOps, unitsList []Unit, dry
 		}
 		row := serviceUnit{Unit: u.Name, Target: target}
 		if !fileExists(target) {
+			if vendor, ok := ops.vendorUnit(u.Name); ok {
+				row.Target = vendor
+				row.Action = "would be stopped and disabled"
+				if !dryRun {
+					cmd := "systemctl --user disable --now " + u.Name
+					if out, err := ops.run(ctx, "systemctl", "--user", "disable", "--now", u.Name); err != nil {
+						return nil, Systemf("%s failed:\n%s", cmd, strings.TrimSpace(out))
+					}
+					doc.Commands = append(doc.Commands, cmd)
+					row.Action = "stopped and disabled; the package keeps its unit file"
+				}
+				doc.Units = append(doc.Units, row)
+				continue
+			}
 			row.Action = "not installed"
 			doc.Units = append(doc.Units, row)
 			continue
@@ -162,7 +193,7 @@ func serviceUninstall(ctx context.Context, ops serviceOps, unitsList []Unit, dry
 }
 
 // serviceStatus reports each unit: installed says its file is where the
-// install writes it, running says systemctl calls it active.
+// install or a distribution package writes it, running says systemctl calls it active.
 func serviceStatus(ctx context.Context, ops serviceOps, unitsList []Unit) (*serviceDoc, *Error) {
 	doc := &serviceDoc{Units: make([]serviceUnit, 0, len(unitsList)), Commands: []string{}}
 	for _, u := range unitsList {
@@ -171,6 +202,9 @@ func serviceStatus(ctx context.Context, ops serviceOps, unitsList []Unit) (*serv
 			return nil, Systemf("find %s's unit file: %v", u.Name, err)
 		}
 		row := serviceUnit{Unit: u.Name, Target: target, Installed: fileExists(target)}
+		if vendor, ok := ops.vendorUnit(u.Name); ok && !row.Installed {
+			row.Target, row.Installed = vendor, true
+		}
 		out, err := ops.run(ctx, "systemctl", "--user", "is-active", u.Name)
 		if err != nil && !inactiveOut(out) {
 			return nil, Systemf("systemctl --user is-active %s failed:\n%s", u.Name, strings.TrimSpace(out))
