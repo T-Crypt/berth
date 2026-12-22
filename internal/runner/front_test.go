@@ -35,6 +35,8 @@ func TestMain(m *testing.M) {
 		serveEngine(os.Args[2])
 		return
 	}
+	// The card tests check what a run sets here; a shell that hides its GPUs must not decide them.
+	_ = os.Unsetenv("CUDA_VISIBLE_DEVICES")
 	os.Exit(m.Run())
 }
 
