@@ -20,7 +20,6 @@ has a matching GitHub release whose body comes from its section below.
 - `berth doctor` checks the config, berthd, the driver, permissions, systemd, cgroups, ports and engines, and says
   what to do about each fault. `berth report` writes that result, the status, the events and `berth.toml` to a
   directory with names, paths and keys hidden. (#383)
-
 - Releases carry deb, rpm and Arch packages for amd64 and arm64, and a container image at
   `ghcr.io/t-crypt/berth`. The host binary stays the recommended install. `berth update`
   leaves a binary that a package installed alone and names the file to install, and

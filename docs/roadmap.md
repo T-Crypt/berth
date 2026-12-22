@@ -15,21 +15,12 @@ An adapter ships when a tester can run it. The core never grows a special case f
 
 ## Now
 
-### Crash and restart proof
-
-A broker is trusted only if it never grants a card twice. [#354](https://github.com/T-Crypt/berth/issues/354)
-is closed: the v0.6.2 changelog records the fix, and the reporter confirmed it on the release.
-[#300](https://github.com/T-Crypt/berth/issues/300), the re-attach window and bridge livelock, is a
-release blocker. The work in [#384](https://github.com/T-Crypt/berth/issues/384) adds chaos tests for
-a daemon killed mid-grant, a driver reset and an OOM kill.
-
 ### Gateway out of preview
 
 v0.7.0 shipped the Anthropic routes, the context guard, queue position headers and clear start
-failures. The gateway now needs the last pieces of an inference front door: a request ID on every
-response and in every log line, documented timeout and cancellation behavior, and a stable model
-alias when the engine behind a name changes. The OpenAI and Anthropic SDK compatibility tests run
-in CI, and the "(preview)" label comes off when they pass. Tracked in
+failures. Request IDs and documented timeouts followed. The gateway still needs a stable model
+alias for when the engine behind a name changes, and OpenAI and Anthropic SDK compatibility tests
+in CI. The "(preview)" label comes off when those pass. Tracked in
 [#382](https://github.com/T-Crypt/berth/issues/382).
 
 ## Next
