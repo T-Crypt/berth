@@ -80,10 +80,21 @@ body:
       required: true
 
   - type: textarea
+    id: doctor
+    attributes:
+      label: berth doctor output
+      description: >-
+        Output of `berth doctor`, pasted whole. It hides names, paths and keys. If berth is too old to
+        have the command, say so.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
     id: events
     attributes:
       label: Events JSON
-      description: Output of `berth events --format json` captured around the scenario, pasted whole
+      description: The `events.jsonl` from `berth report`, or the output of `berth events --format json` captured around the scenario
     validations:
       required: true
 

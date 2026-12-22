@@ -107,6 +107,23 @@ start. Logs go to stderr; a user unit is in contrib/berthd.service.`,
 		Run: runDaemon,
 	},
 	{
+		Name:    "doctor",
+		Summary: "check the setup: one line per check, ready to paste into an issue",
+		Args:    "[--config PATH] [--socket P] [--format F]",
+		Help: `Check the config, berthd, the driver, the card's permissions, the systemd user
+manager, cgroups, the gateway and harbor ports, and every engine berth.toml
+names. A line that is not OK says what to do next.
+
+Exit 0 when nothing failed, 1 when a check failed, 2 when no check failed but
+one could not run. A warning and a skipped check do not change the exit code.
+
+Read only: it starts, stops and changes nothing, sends no key, and calls no
+other machine. Names, paths and other machines' addresses are left out: an
+engine is engine[N], the number berth config check gives it.`,
+		Formats: []Format{FormatHuman, FormatJSON, FormatYAML},
+		Run:     runDoctor,
+	},
+	{
 		Name:    "engine",
 		Summary: "the inference engines this machine runs",
 		Help: `Engines are found on their usual ports, and any other one is named in
@@ -469,6 +486,23 @@ schedule.booked event and each class a booking moves is a
 lease.booking_priority event (berth events).`,
 		Formats: []Format{FormatHuman, FormatJSON, FormatYAML},
 		Run:     runSchedule,
+	},
+	{
+		Name:    "report",
+		Summary: "write a redacted bundle for a bug report and print its path",
+		Args:    "[--out DIR] [--config PATH] [--socket P] [--events FILE] [--format F]",
+		Help: `Create a directory (mode 700, files 600) with doctor.txt (what berth doctor
+prints), status.json, events.jsonl and berth.toml. With berthd down, the events
+come from its event file.
+
+The files carry numbers, switches and Berth's own words. Everything else
+prints as [hidden]: keys and the names of the variables and files that hold
+them, commands, paths, hosts, model and process names. An engine is engine[N]
+in every file. Berth sends the report nowhere. Read it before you post it.
+
+Exit 0 when the report is written, whatever the checks found.`,
+		Formats: []Format{FormatHuman, FormatJSON, FormatYAML},
+		Run:     runReport,
 	},
 	{
 		Name:    "reclaim",

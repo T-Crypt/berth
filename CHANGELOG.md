@@ -17,6 +17,9 @@ has a matching GitHub release whose body comes from its section below.
 - Each gateway response carries an `X-Request-ID`, and so do the engine's request and the gateway's
   log lines for it. A queued start leaves the line when its last client disconnects, and
   `docs/gateway.md` describes timeouts and cancelled requests. (#382)
+- `berth doctor` checks the config, berthd, the driver, permissions, systemd, cgroups, ports and engines, and says
+  what to do about each fault. `berth report` writes that result, the status, the events and `berth.toml` to a
+  directory with names, paths and keys hidden. (#383)
 
 ### Changed
 

@@ -120,6 +120,10 @@ func runContract(c *Context) int {
 	return c.Write(contractView{c: contract.Build(name, entry, st, book), offline: offline}, nil)
 }
 
+// statusTimeout is how long a berthd that took the connection may take to
+// answer it.
+const statusTimeout = 5 * time.Second
+
 // contractStatus is berthd's status, or nil and why when it did not answer.
 func contractStatus(sock string) (*proto.Status, string) {
 	conn, raw, err := server.Dial(sock)
@@ -127,6 +131,7 @@ func contractStatus(sock string) (*proto.Status, string) {
 		return nil, err.Error()
 	}
 	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(statusTimeout))
 	if err := conn.Send(proto.Msg{Op: proto.OpStatus}); err != nil {
 		return nil, err.Error()
 	}

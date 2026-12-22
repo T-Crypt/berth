@@ -16,6 +16,7 @@ lets the next one in. You never have to guess what is on the card: ask Berth.
 ```sh
 berth status            # the card, leases, waiters, stowaways, claims, the board
 berth status --format json | jq '.leases, .waiting, .squatters'
+berth doctor            # is the setup sound? one line per check, each fault with its next step
 berth claims            # games and apps Berth holds the card for, or names
 berth engine check -v   # what every engine reports right now
 berth contract ENGINE   # one engine's VRAM, RAM, turn and switch times, each declared, measured or unknown
@@ -167,9 +168,10 @@ A swap that never completes, a lease stuck with nothing on the card, an engine a
 wrong lease, a grant onto a full card, a crash or a wrong number in status is a Berth bug, and the
 project wants to hear about it. Collect, then offer:
 
-1. `berth version`, `berth status --format json`, `berth events --format json` covering the failure,
-   `nvidia-smi`, the OS, and the engine and its version.
-2. Remove anything private (API keys, tokens, hostnames, home paths) before showing it to anyone.
+1. `berth report`: it writes `doctor.txt`, `status.json`, `events.jsonl` and `berth.toml` with names, paths and keys
+   hidden, and prints the directory. Add the driver version, the OS, and the engine and its version.
+2. Read those files before showing them to anyone. Raw `berth status` and `berth events` output is not redacted:
+   remove API keys, tokens, hostnames and home paths from it.
 3. Offer the user a report at https://github.com/T-Crypt/berth/issues/new (the "Drain report" form
    for a drain, swap or handoff failure; a plain issue otherwise). File it with
    `gh issue create --repo T-Crypt/berth` only after the user says yes: it is posted under their

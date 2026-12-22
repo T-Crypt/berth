@@ -81,6 +81,18 @@ func Open(path string) (*Log, error) {
 	return l, nil
 }
 
+// Read returns the newest Ring events kept in path.1 and path, oldest first,
+// and changes neither file: for a reader that is not berthd.
+func Read(path string) ([]proto.Event, error) {
+	l := New()
+	for _, p := range []string{path + ".1", path} {
+		if err := l.load(p); err != nil {
+			return nil, err
+		}
+	}
+	return l.events, nil
+}
+
 // torn is whether the file's last line has no newline: a crash cut it, and
 // the next event must start a line of its own.
 func torn(path string, size int64) bool {

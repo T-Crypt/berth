@@ -137,6 +137,7 @@ card, and llama-swap runs under it.
 ### Visibility and control
 
 - `berth status` shows the card, leases, waiters and estimated VRAM.
+- `berth doctor` checks the setup and says what to fix, and `berth report` writes a redacted bundle for an issue.
 - `berth why ENGINE` explains the last lease: each wait and reason, the grant, each drain, and restarts.
 - `berth fit MODEL` says where a request would run now and what the start costs.
 - `berth contract ENGINE` prints VRAM, RAM, turn and switch times, marked declared, measured or unknown.

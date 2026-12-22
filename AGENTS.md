@@ -65,6 +65,8 @@ local proof command green before opening a PR; CI must end green at merge.
 - `internal/procs` — process attribution: /proc parent walk and container IDs from cgroups on
   Linux; Toolhelp snapshots and process times on Windows.
 - `internal/proto` — NDJSON message types over the Unix socket.
+- `internal/redact`: what `berth doctor` and `berth report` may show: an allow-list over the config, the status
+  and the events. A new field or message word stays hidden until it is added there.
 - `internal/runner` — the `berth run` wrapper: own process group, drain ladder,
   fail-open start.
 - `internal/runs` — unprotected-run records (daemon down, or gone mid-run).
