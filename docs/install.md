@@ -59,6 +59,7 @@ berth version
 ```
 
 Or build it: `go install github.com/T-Crypt/berth/cmd/berth@latest` (Go 1.27+, no C toolchain).
+Releases after v0.7.0 also carry [Linux packages](#linux-packages).
 
 On Windows 10 or 11, download `berth-windows-amd64.exe` and `SHA256SUMS` from the same release.
 Compare the hash PowerShell prints with the line in `SHA256SUMS`, then save the file as `berth.exe`
@@ -144,6 +145,102 @@ path   = "/mnt/d/models"
 shelf  = "image"             # text | image | audio; beats what the files say
 shared = "windows"           # the other side of a shared root, shown by berth storage
 ```
+
+## Linux packages
+
+Releases after v0.7.0 carry a deb, an rpm and an Arch package for amd64 and arm64, beside the
+binaries and in the same `SHA256SUMS`. Download the file for your distribution and `SHA256SUMS` from
+the [latest release](https://github.com/T-Crypt/berth/releases/latest), then:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+sudo dpkg -i ./berth-linux-amd64.deb              # Debian, Ubuntu
+sudo dnf install ./berth-linux-amd64.rpm          # Fedora and relatives
+sudo pacman -U ./berth-linux-amd64.pkg.tar.zst    # Arch
+```
+
+The packages have no signature yet, so the checksum is your check. On Fedora 45, `rpm -i` refuses an
+unsigned file; `dnf install` takes it.
+
+A package installs `/usr/bin/berth`, the license files under `/usr/share/licenses/berth`, and the
+systemd user units under `/usr/lib/systemd/user`. It starts and enables nothing. Start the daemon and
+the harbor as your own user:
+
+```sh
+systemctl --user enable --now berthd berth-harbor
+```
+
+- The packaged `berthd` unit governs every card. To change its flags, use `systemctl --user edit berthd`,
+  or run `berth service install` with the flags you want. `berth service install` writes units to
+  `~/.config/systemd/user`, and systemd prefers those to the packaged ones. If berthd was already
+  running, run `systemctl --user restart berthd` to apply the new flags.
+- **Moving from `~/.local/bin/berth`:** remove that binary, run `/usr/bin/berth service install --harbor`
+  so your units name the new path, then restart `berthd` and `berth-harbor`.
+- **Upgrades:** install the newer package file, then run `systemctl --user daemon-reload` and restart the
+  services. `berth update` does not replace a packaged binary. It names the file to download and the
+  command to run.
+- **Uninstall:** run `berth service uninstall` as your user, then remove the `berth` package.
+
+## Container
+
+**Use the host binary if you can.** Engines, the gateway and `berth run` live on the host, so the image
+replaces one static file and needs most of the host opened up to it. Releases after v0.7.0 push
+`ghcr.io/t-crypt/berth` for amd64 and arm64, for people who run every daemon in a container.
+
+> **Not tested on a GPU.** The tests ran the image's daemon with a stand-in `nvidia-smi` script and a
+> host `berth run`. If you run it on a real card, please report what `berth status` shows.
+
+You need Docker, the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+and a `berth` binary on the host for `berth run` and `berth status`. Stop a host berthd first: one
+daemon governs a card.
+
+```sh
+mkdir -p ~/.local/state/berth/run ~/.config/berth
+docker run -d --name berthd --restart unless-stopped \
+  --gpus all --pid host --cgroupns host --network host \
+  --user "$(id -u):$(id -g)" \
+  -v ~/.local/state/berth/run:/run/berth \
+  -v ~/.local/state/berth:/var/lib/berth \
+  -v ~/.config/berth:/etc/berth:ro \
+  ghcr.io/t-crypt/berth:latest
+
+export BERTH_SOCKET=~/.local/state/berth/run/berth.sock
+berth status
+```
+
+| Option | Why berthd needs it |
+|---|---|
+| `--gpus all` | The toolkit mounts the host's `nvidia-smi` and driver library. Without them berthd exits 2 with `no supported GPU backend`. |
+| `--pid host` | Berth knows a process by its host PID and start time. Without this it cannot see an engine's child processes or a game. |
+| `--cgroupns host` | Berth reads the container and scope of a process from host cgroup paths. |
+| `--network host` | Engines, `/metrics` and the harbor listen on loopback. The container's own loopback reaches none of them. |
+| `--user` | berthd creates the socket with mode 0600, so only the user it runs as can connect. Use the user who runs the engines. |
+| `/run/berth` | The socket and the records `berth run` leaves for a restarted daemon. Mount the directory, not the socket file, because berthd creates the socket again at each start. |
+| `/var/lib/berth` | The event log, card-hours, schedule and pairings. |
+| `/etc/berth` | `berth.toml`. |
+
+Set `BERTH_SOCKET` for every host program that calls `berth`: your shell, the engines' units, the harbor
+and the gateway. A `berth run` that looks at the default socket finds no daemon and starts its engine
+unprotected.
+
+What works, from the tests with the stand-in: a host `berth run` takes a lease and berthd counts its
+memory, a `gamescope` on the host takes the card, and the harbor page loads from a second container.
+
+What does not work in the container:
+
+- **Starting engines.** `berth run` and `berth gateway` start engines as their own children, so inside the
+  image they would start them in the container, where your engines are not installed. Run both on the host.
+- **systemd scopes.** The image has no `systemd-run` and no user manager. A host `berth run` still puts its
+  engine in a scope.
+- **`berth service`, `berth vfio` and `berth notify`.** The image has no `systemctl` or `notify-send`, and
+  Docker mounts `/sys` read-only. A webhook works for alerts.
+- **Container names.** The image has no `docker` or `podman`, so a stowaway in a container shows its short ID.
+  `berth run --container` resolves names on the host and is not affected.
+- **The harbor's SWITCH tab.** It needs the gateway's key from `~/.config/berth/api.key`. Run the harbor on
+  the host.
+- **`berth update`.** Pull the new image instead.
+
+`berth reclaim`, parked engines and AMD cards are untested in the container.
 
 ## Windows notes
 

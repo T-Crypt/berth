@@ -78,7 +78,7 @@ func (g *Gateway) GUIHandler() http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, root, http.StatusFound)
 	})
-	return g.guiGuard(mux)
+	return withRequestID(g.guiGuard(mux))
 }
 
 // guiGuard keeps the page on loopback (or a name the operator allowed for a
@@ -368,7 +368,7 @@ func (g *Gateway) guiWake(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, "no engine of that name has a start command in berth.toml")
 		return
 	}
-	g.switchTo(e)
+	g.switchTo(r.Context(), e)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(guiStatus{State: "waiting", Message: "Asking berth for the card"})

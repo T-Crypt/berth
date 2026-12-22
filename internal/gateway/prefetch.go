@@ -12,6 +12,7 @@ package gateway
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -36,7 +37,7 @@ const prefetchPressurePct = 10.0
 // reclaim work, so a prefetch waits when the files do not fit above the
 // gateway's headroom floor, or when the machine is already stalling on
 // memory. A box that reports neither keeps the old behavior and warms.
-func (g *Gateway) prefetch(e *config.Engine) {
+func (g *Gateway) prefetch(e *config.Engine, log *slog.Logger) {
 	files, bytes := prefetchFiles(e.Prefetch)
 	if len(files) == 0 {
 		return
@@ -46,22 +47,22 @@ func (g *Gateway) prefetch(e *config.Engine) {
 	floor := g.headroomFloor()
 	switch {
 	case hasAvail && (avail < bytes || avail-bytes < floor):
-		g.log().Info("gateway prefetch skipped under memory pressure",
+		log.Info("gateway prefetch skipped under memory pressure",
 			"engine", e.Name, "reason", "low_ram", "files", len(files),
 			"bytes", bytes, "mem_available", avail, "floor", floor)
 		return
 	case hasPressure && pct > prefetchPressurePct:
-		g.log().Info("gateway prefetch skipped under memory pressure",
+		log.Info("gateway prefetch skipped under memory pressure",
 			"engine", e.Name, "reason", "memory_pressure", "files", len(files),
 			"bytes", bytes, "full_avg10", pct)
 		return
 	}
-	g.log().Info("gateway prefetching engine files", "engine", e.Name, "files", len(files), "bytes", bytes)
+	log.Info("gateway prefetching engine files", "engine", e.Name, "files", len(files), "bytes", bytes)
 	ask := g.prefetcher()
 	for i, f := range files {
 		if i > 0 {
 			if p, ok := g.memPressure(); ok && p > prefetchPressurePct {
-				g.log().Info("gateway prefetch stopped under memory pressure",
+				log.Info("gateway prefetch stopped under memory pressure",
 					"engine", e.Name, "reason", "memory_pressure",
 					"full_avg10", p, "asked", i, "files", len(files))
 				return
@@ -74,10 +75,10 @@ func (g *Gateway) prefetch(e *config.Engine) {
 		if errors.Is(err, pagecache.ErrUnsupported) {
 			// A box with no kernel page-cache interface says so for every
 			// file: a fact about the platform, not a mistake to fix.
-			g.log().Debug("no page-cache interface", "engine", e.Name, "err", err)
+			log.Debug("no page-cache interface", "engine", e.Name, "err", err)
 			return
 		}
-		g.log().Warn("gateway prefetch failed", "engine", e.Name, "path", f, "err", err)
+		log.Warn("gateway prefetch failed", "engine", e.Name, "path", f, "err", err)
 	}
 }
 

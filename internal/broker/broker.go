@@ -598,6 +598,7 @@ type Broker struct {
 
 	mu       sync.Mutex
 	snap     gpu.Snapshot
+	stranded strandedMem // memory the total still counts for ended processes (#397)
 	probeErr error
 	// cardAddr is the governed card's PCI function in sysfs form
 	// ("0000:01:00.0"), remembered from the last successful snapshot and
@@ -625,6 +626,9 @@ type Broker struct {
 	// reattachLapsed is set once the restart window has ended and the
 	// one-time warning about runs still due has been considered.
 	reattachLapsed bool
+	// refusedYet is the last not-yet reason logged per run, by PID: the run
+	// asks again every 2 s, and the log needs each reason once.
+	refusedYet map[int]string
 
 	counters proto.Counters
 	// saved is the board as last written to cfg.CountersFile; saveMu keeps
@@ -950,6 +954,7 @@ func (b *Broker) Tick(ctx context.Context) {
 		// now is the one the returned event names.
 		b.setCard("", gpu.DriverFor(b.cardAddr))
 	}
+	b.noteStranded(snap, now)
 	b.snap = snap
 	b.recordDescendants()
 	b.refreshScopes()
@@ -1066,6 +1071,7 @@ func (b *Broker) Tick(ctx context.Context) {
 				b.foldRAMPeak(l)
 				b.emit(proto.Event{Kind: proto.EvFreed, Lease: key, Engine: l.engine, Bytes: l.peak})
 				b.lendFreed(l) // a holder lending to this lease takes its memory back now
+				b.noteUnlisted(l, now)
 				delete(b.leases, key)
 			} else if l.state == releasing && now.Sub(l.released) > b.cfg.ReleaseGrace {
 				// Never grant on process exit alone: the lease keeps blocking
@@ -1659,7 +1665,7 @@ func wrapperNote(r runs.Record, start func(int) uint64) string {
 	case "alive":
 		return fmt.Sprintf("its berth run (pid %d) is alive and has not re-attached", r.Wrapper)
 	case "exited":
-		return fmt.Sprintf("its berth run (pid %d) has exited, so nothing will re-attach it", r.Wrapper)
+		return fmt.Sprintf("its berth run (pid %d) has exited; the same berth run command takes it over", r.Wrapper)
 	}
 	return ""
 }
@@ -1906,7 +1912,15 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 	for _, h := range pending {
 		leaving += b.budget(h)
 	}
+	// Memory of a process that just ended is on its way back too, although
+	// the driver's total still counts it. Draining a holder for it would stop
+	// an engine this waiter does not need (#397).
+	stranded := b.strandedBytes()
+	leaving += stranded
 	if avail+leaving >= w.needs {
+		if len(pending) == 0 {
+			return false, fmt.Sprintf("waiting for the driver to free %d MiB of an ended process", stranded/gpu.MiB), nil
+		}
 		return false, "waiting for " + describe(pending) + " to free memory", nil
 	}
 	// Making room step 3 (docs/design.md): before a park or a drain, a holder
@@ -2086,7 +2100,10 @@ func (l *Lease) Release() {
 // Reattach leases the card again to an engine that started under berth run
 // and outlived its daemon. It is already on the card, so it is granted at
 // once rather than queued; the identity check (PID plus start time) is what
-// keeps a stranger from claiming the lease. A run names what its engine was
+// keeps a stranger from claiming the lease. A run that never had a lease
+// (no berthd answered when it started) has only its word that it is on the
+// card, so the card decides: IsNotYet marks a refusal to ask again after.
+// A run names what its engine was
 // in the middle of: parked weights, or an open lend with its ticket and
 // bytes (Request.LendID), and the lease takes that state up.
 func (b *Broker) Reattach(r Request, pid int, start uint64) (*Lease, error) {
@@ -2097,7 +2114,7 @@ func (b *Broker) Reattach(r Request, pid int, start uint64) (*Lease, error) {
 func (b *Broker) reattach(id string, r Request, pid int, start uint64) (_ *Lease, err error) {
 	r = r.asTraining()
 	defer func() {
-		if err != nil {
+		if err != nil && !IsNotYet(err) {
 			b.log.Warn("re-attach refused", "engine", r.Engine, "pid", pid, "reason", err)
 		}
 	}()
@@ -2105,16 +2122,32 @@ func (b *Broker) reattach(id string, r Request, pid int, start uint64) (_ *Lease
 		return nil, fmt.Errorf("%w: pid %d is not the process that started as %s", ErrRefused, pid, r.Engine)
 	}
 	scope, _ := b.cfg.Scopes(pid)
+	unproven := b.neverLeased(r, pid, start)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.snap.APU && r.Needs > 0 {
 		return nil, fmt.Errorf("%w: APU requires an exclusive lease; omit needs-mib", ErrRefused)
 	}
+	// left is the lease this engine had under a berth run that went away
+	// while the engine kept running. Nobody holds it any more, and it cannot
+	// free: the engine still has the memory.
+	var left *lease
 	for _, l := range b.leases {
-		if l.pid == pid && l.pidStart == start {
+		if l.pid != pid || l.pidStart != start {
+			continue
+		}
+		if l.state != releasing && l.state != stuck {
 			return nil, fmt.Errorf("%w: pid %d already holds %s", ErrRefused, pid, l.id)
 		}
+		left = l
 	}
+	if unproven {
+		if why := b.offCard(r, pid); why != "" {
+			b.logNotYet(r.Engine, pid, why)
+			return nil, fmt.Errorf("%w: %w", ErrRefused, notYet(why))
+		}
+	}
+	delete(b.refusedYet, pid)
 	now := b.now()
 	r.Needs, _ = b.learnSize(r)
 	l := newLease(id, r, now)
@@ -2140,6 +2173,13 @@ func (b *Broker) reattach(id string, r Request, pid int, start uint64) (_ *Lease
 		// card having room (lendTick, case lent).
 		l.lend, l.lentID, l.lentBytes = lent, r.LendID, r.LentBytes
 		detail += ", lent"
+	}
+	if left != nil {
+		// The same processes, so the same evidence and the same baseline.
+		l.gpu, l.desc, l.peak = left.gpu, left.desc, left.peak
+		l.releaseBaseline, l.releaseGTTBaseline = left.releaseBaseline, left.releaseGTTBaseline
+		delete(b.leases, left.id)
+		detail += ", takes over " + left.id
 	}
 	close(l.grantCh)
 	b.leases[l.id] = l

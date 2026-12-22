@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
@@ -50,7 +49,7 @@ func (g *Gateway) peerList(ctx context.Context, p Peer) []string {
 	req.Header.Set(hopHeader, "1")
 	var out []string
 	if resp, err := g.client().Do(req); err != nil {
-		g.log().Warn("peer did not answer", "peer", p.Name, "err", err)
+		g.logFor(ctx).Warn("peer did not answer", "peer", p.Name, "err", err)
 	} else {
 		var r struct {
 			Data []struct {
@@ -58,7 +57,7 @@ func (g *Gateway) peerList(ctx context.Context, p Peer) []string {
 			} `json:"data"`
 		}
 		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&r) != nil {
-			g.log().Warn("peer listed no models", "peer", p.Name, "status", resp.StatusCode)
+			g.logFor(ctx).Warn("peer listed no models", "peer", p.Name, "status", resp.StatusCode)
 		}
 		resp.Body.Close()
 		for _, d := range r.Data {
@@ -92,10 +91,9 @@ func (g *Gateway) toPeer(w http.ResponseWriter, r *http.Request, p Peer, body []
 		apiError(w, http.StatusInternalServerError, "peer url: "+err.Error())
 		return
 	}
-	proxy := httputil.NewSingleHostReverseProxy(u)
-	proxy.FlushInterval = -1
+	proxy := g.proxyTo(u, w, r)
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
-		g.log().Warn("peer request failed", "peer", p.Name, "err", err)
+		g.logFor(r.Context()).Warn("peer request failed", "peer", p.Name, "err", err)
 		apiError(w, http.StatusBadGateway, "peer "+p.Name+" did not answer: "+err.Error())
 	}
 	// The peer gets its own key. The client's x-api-key holds this node's

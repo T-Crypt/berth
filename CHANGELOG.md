@@ -14,6 +14,16 @@ has a matching GitHub release whose body comes from its section below.
 - `container` on a `[[claim]]` matches the container a process runs in, by globs on the id its
   cgroup names: `lxc:101` for a Proxmox LXC container, or a docker, podman or containerd id
   (`"3f2a9c1b0d4e*"` for a short one). Linux only. (#128)
+- Each gateway response carries an `X-Request-ID`, and so do the engine's request and the gateway's
+  log lines for it. A queued start leaves the line when its last client disconnects, and
+  `docs/gateway.md` describes timeouts and cancelled requests. (#382)
+- `berth doctor` checks the config, berthd, the driver, permissions, systemd, cgroups, ports and engines, and says
+  what to do about each fault. `berth report` writes that result, the status, the events and `berth.toml` to a
+  directory with names, paths and keys hidden. (#383)
+- Releases carry deb, rpm and Arch packages for amd64 and arm64, and a container image at
+  `ghcr.io/t-crypt/berth`. The host binary stays the recommended install. `berth update`
+  leaves a binary that a package installed alone and names the file to install, and
+  `berth service status` and `uninstall` see the units a package ships.
 
 ### Changed
 
@@ -22,12 +32,25 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A log line or error about a missing engine key no longer repeats the value of `api_key_env`, so
+  a key pasted there by mistake stays out of the logs. The line names the engine and the setting.
+- A small request no longer drains a second engine for memory that the driver is about to free.
+  When a process ends, the card's total can count its memory for about a second longer than the
+  process list does. berthd now treats that memory as on its way back for up to 5 s: it drains
+  nobody for it and grants nothing against it. (#397)
+- `berth run` takes over an engine whose own `berth run` was killed, when it starts the same
+  command. Before, the new run waited on its own engine until it gave up, and llama-swap or
+  another supervisor repeated that without end. (#300)
+- A run that started while berthd was down gets its lease only when the card shows the engine
+  there, or room for it. Before, berthd leased a full card to an engine that held nothing.
+  Reported with a reproduction by @azrael-229. (#300, #384)
 - A whole-card grant waits when unleased work leaves less than 512 MiB free, and the wait
   reason names the squatters, instead of starting an engine that dies on a full card. (#389)
 - A `--fail-closed` drain that cannot prove a slot or job boundary no longer leaves its lease
   `draining` for good. A `/slots` body cut by the read deadline, and a connection that is refused
   or not there yet, now wait and read again like a clean timeout. A genuine refused drain returns
   the lease to `active` (`lease.drain_refused`), and berthd asks again after 30 s. (#386)
+- `berth service install` creates `~/.config/systemd/user` on an account that has none.
 - The re-attach window no longer ends silently. When it ends with runs still due, berthd logs
   a warning with the number of runs and the window length. `docs/leasing.md` names the
   `--reattach-window` flag. (#300)

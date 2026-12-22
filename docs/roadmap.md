@@ -15,29 +15,13 @@ An adapter ships when a tester can run it. The core never grows a special case f
 
 ## Now
 
-### Crash and restart proof
-
-A broker is trusted only if it never grants a card twice. [#354](https://github.com/T-Crypt/berth/issues/354)
-is closed: the v0.6.2 changelog records the fix, and the reporter confirmed it on the release.
-[#300](https://github.com/T-Crypt/berth/issues/300), the re-attach window and bridge livelock, is a
-release blocker. The work in [#384](https://github.com/T-Crypt/berth/issues/384) adds chaos tests for
-a daemon killed mid-grant, a driver reset and an OOM kill.
-
 ### Gateway out of preview
 
 v0.7.0 shipped the Anthropic routes, the context guard, queue position headers and clear start
-failures. The gateway now needs the last pieces of an inference front door: a request ID on every
-response and in every log line, documented timeout and cancellation behavior, and a stable model
-alias when the engine behind a name changes. The OpenAI and Anthropic SDK compatibility tests run
-in CI, and the "(preview)" label comes off when they pass. Tracked in
+failures. Request IDs and documented timeouts followed. The gateway still needs a stable model
+alias for when the engine behind a name changes, and OpenAI and Anthropic SDK compatibility tests
+in CI. The "(preview)" label comes off when those pass. Tracked in
 [#382](https://github.com/T-Crypt/berth/issues/382).
-
-### `berth doctor` and `berth report`
-
-`berth doctor` checks the driver, permissions, ports, cgroups, engine reachability and the config,
-then prints one result a person can paste into an issue. `berth report` bundles that result with
-`berth status`, the recent event log and a redacted config. Support gets a useful report on the
-first reply. Tracked in [#383](https://github.com/T-Crypt/berth/issues/383).
 
 ## Next
 
@@ -65,8 +49,10 @@ and a standalone `llama-server` started on demand through the gateway.
 
 - **The park and lend protocol, version 1.** A small spec and a conformance kit an engine can run.
   Adapters in the engines themselves would let Berth stay the neutral broker instead of a wrapper.
-- **Packaging.** Distribution packages and a container image for people who will not install a Go
-  binary. The build harness stays the Go toolchain; packaging is a release artifact.
+- **Package repositories.** Releases after v0.7.0 carry deb, rpm and Arch packages and a container
+  image ([Install](install.md#linux-packages)). They have no signature and no apt, dnf or pacman
+  repository, so you download each upgrade. The build harness stays the Go toolchain; packages and
+  the image are release artifacts.
 - **Optional peers.** A model no engine here serves can go to a peer that lists it (`[[peer]]`),
   and a request for a model several peers serve goes to the peer where it is warm or the card is
   free. This is request routing between independent nodes. Each node keeps its own leases and its

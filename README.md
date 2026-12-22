@@ -50,7 +50,7 @@ berth run --as llama --priority foreground -- llama-server -m model.gguf --port 
 
 - Open the harbor at <http://127.0.0.1:9798/>.
 - `berth status` shows the card, leases, waiters and estimated VRAM.
-- Release binaries, Windows tasks, manual setup and uninstall: [Install](docs/install.md).
+- Release binaries, Linux packages, the container image, Windows tasks, manual setup and uninstall: [Install](docs/install.md).
 - Engine recipes: [contrib/INTEGRATION.md](https://github.com/T-Crypt/berth/blob/main/contrib/INTEGRATION.md).
 
 ## How it works
@@ -131,12 +131,13 @@ card, and llama-swap runs under it.
 
 ### Updates
 
-- `berth update` checks the release page, downloads the newest binary and SHA256SUMS, checks the hash, and replaces the binary after you confirm.
+- `berth update` checks the release page, downloads the newest binary and SHA256SUMS, checks the hash, and replaces the binary after you confirm. If a deb, rpm or Arch package installed Berth, it names the package file to install instead.
 - The harbor checks GitHub at most once every 24 h for a newer release. `[update] check = false` turns the check off.
 
 ### Visibility and control
 
 - `berth status` shows the card, leases, waiters and estimated VRAM.
+- `berth doctor` checks the setup and says what to fix, and `berth report` writes a redacted bundle for an issue.
 - `berth why ENGINE` explains the last lease: each wait and reason, the grant, each drain, and restarts.
 - `berth fit MODEL` says where a request would run now and what the start costs.
 - `berth contract ENGINE` prints VRAM, RAM, turn and switch times, marked declared, measured or unknown.
@@ -182,7 +183,7 @@ The docs also run as a searchable site at <https://t-crypt.github.io/berth/>.
 
 | Page | Covers |
 |---|---|
-| [Install](docs/install.md) | Release binaries, Windows, AMD, config, uninstall |
+| [Install](docs/install.md) | Release binaries, Linux packages, container, Windows, AMD, config, uninstall |
 | [Engines](docs/engines.md) | Every engine Berth reads, API keys, ComfyUI |
 | [Leasing, games and holds](docs/leasing.md) | Priorities, drains, claims, holds, schedules, multiple cards |
 | [Gateway](docs/gateway.md) | One OpenAI-compatible port, cold starts, park, wake pages |

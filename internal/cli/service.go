@@ -115,6 +115,9 @@ type serviceDoc struct {
 type serviceOps struct {
 	run     func(ctx context.Context, name string, args ...string) (string, error)
 	unitDir func() (string, error)
+	// vendorDir is where a distribution package puts its systemd user
+	// units; "" where no package does.
+	vendorDir string
 }
 
 // liveServiceOps is the real seam: exec for the commands, and liveUnitDir
@@ -128,7 +131,8 @@ func liveServiceOps() serviceOps {
 			}
 			return string(out), nil
 		},
-		unitDir: liveUnitDir,
+		unitDir:   liveUnitDir,
+		vendorDir: vendorUnitDir,
 	}
 }
 

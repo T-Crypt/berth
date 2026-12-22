@@ -12,7 +12,9 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -50,6 +52,13 @@ func runUpdate(c *Context) int {
 	}
 	c.Printf("%s %s (this binary: %s)\n", c.Style.Warn("[NEW]"), res.Latest, c.Version)
 	c.Bullet("release: %s", res.URL)
+	if exe, err := currentExecutable(); err == nil {
+		if p, ok := owningPackage(ctx, exe); ok {
+			c.Bullet("%s belongs to the %s package (%s)", exe, p.Name, p.Manager)
+			c.Bullet("%s", p.updateHint(res.Assets))
+			return ExitOK
+		}
+	}
 	c.Bullet("run `berth update` to download and replace this binary")
 	return ExitOK
 }
@@ -82,6 +91,13 @@ func runUpdateReplace(c *Context, ctx context.Context, res update.Result, yes, f
 	if err != nil {
 		return c.fail(Systemf("find the running binary: %v", err))
 	}
+	// A replace behind the package manager's back leaves its records wrong,
+	// and its next upgrade undoes the replace. --yes and --force do not
+	// change that.
+	if p, ok := owningPackage(ctx, exec); ok {
+		return c.fail(Failf("%s belongs to the %s package (%s); berth update does not replace it", exec, p.Name, p.Manager).
+			WithHint("%s", p.updateHint(res.Assets)))
+	}
 	name := assetName()
 	down, ok := res.Assets[name]
 	if !ok {
@@ -96,6 +112,10 @@ func runUpdateReplace(c *Context, ctx context.Context, res update.Result, yes, f
 	newPath := exec + ".new"
 	defer os.Remove(newPath) // nothing survives a refusal or a failure
 	if err := update.Download(ctx, down, newPath); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return c.fail(Systemf("you cannot write to %s: %v", filepath.Dir(exec), err).
+				WithHint("run it as the user who owns %s; nothing was replaced", exec))
+		}
 		return c.fail(Systemf("download the %s binary: %v", res.Latest, err))
 	}
 	sumsPath := defaultStateFile("SHA256SUMS")

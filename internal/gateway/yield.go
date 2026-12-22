@@ -85,7 +85,7 @@ func (g *Gateway) apiYield(w http.ResponseWriter, r *http.Request) {
 	// says it holds the card again.
 	if m.Resume {
 		if err := g.waitForWake(r.Context(), e.Name, since); err != nil {
-			g.startFailed(w, e.Name, e.Name, err, false)
+			g.startFailed(r.Context(), w, e.Name, e.Name, err, false)
 			return
 		}
 	}

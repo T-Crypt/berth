@@ -13,6 +13,8 @@ package server_test
 import (
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -57,6 +59,60 @@ func TestChaosScenario7DaemonRestartMidLease(t *testing.T) {
 	if code := <-a; code != 128+15 {
 		t.Fatalf("a exit = %d, want 143 (SIGTERM); stderr:\n%s", code, outA.String())
 	}
+	if code := <-b; code != 0 {
+		t.Fatalf("b exit = %d; stderr:\n%s", code, outB.String())
+	}
+}
+
+// onLine runs do once, inside the write that first carries want.
+type onLine struct {
+	syncBuf
+	want string
+	do   func()
+	once sync.Once
+}
+
+func (w *onLine) Write(p []byte) (int, error) {
+	n, err := w.syncBuf.Write(p)
+	if strings.Contains(string(p), w.want) {
+		w.once.Do(w.do)
+	}
+	return n, err
+}
+
+// Chaos scenario 12 (#384): berthd dies after it sent a grant and before the
+// engine starts. berth run prints the grant before it starts the engine, so
+// the daemon is stopped inside that print. The engine starts all the same,
+// and the next daemon gives nobody else the card before it is back.
+func TestChaosScenario12DaemonKilledMidGrant(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "berth.sock")
+	_, stop := daemon(t, sock, time.Hour)
+	out := &onLine{want: "granted", do: stop}
+	a := make(chan int, 1)
+	go func() {
+		a <- runner.Run(runner.Options{Socket: sock, Engine: "llamacpp", Priority: "foreground", Stderr: out,
+			Retry: 700 * time.Millisecond, Grace: 200 * time.Millisecond, Argv: []string{"sleep", "30"}})
+	}()
+	waitFor(t, "a on record", func() bool {
+		return len(runs.List(runs.Dir(sock), procs.System{}.StartTime)) == 1
+	})
+
+	b2, _ := daemon(t, sock, time.Hour)
+	b, outB := launch(runner.Options{Socket: sock, Engine: "comfyui", Priority: "batch", Grace: 200 * time.Millisecond,
+		Wait: 10 * time.Second, Argv: []string{"true"}})
+	waitFor(t, "b held by the restart window", func() bool {
+		return strings.Contains(outB.String(), "berthd restarted")
+	})
+	waitFor(t, "a re-attached", func() bool { return strings.Contains(out.String(), "re-attached llamacpp") })
+	if ls := b2.Status().Leases; len(ls) != 1 || ls[0].Engine != "llamacpp" || ls[0].State != "active" {
+		t.Fatalf("leases = %+v, want llamacpp alone", ls)
+	}
+	if strings.Contains(outB.String(), "granted") {
+		t.Fatalf("b was granted beside a; b stderr:\n%s", outB.String())
+	}
+
+	_ = syscall.Kill(b2.Status().Leases[0].PID, syscall.SIGTERM)
+	<-a
 	if code := <-b; code != 0 {
 		t.Fatalf("b exit = %d; stderr:\n%s", code, outB.String())
 	}

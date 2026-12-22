@@ -1,26 +1,33 @@
 name: Release
 
 # A pushed tag vX.Y.Z runs the same checks as CI, then publishes static Linux
-# binaries (no CGO, Linux amd64/arm64 and Windows amd64) with SHA256SUMS on the GitHub release for that tag.
+# binaries (no CGO, Linux amd64/arm64 and Windows amd64), the deb, rpm and Arch
+# packages around them, and SHA256SUMS on the GitHub release for that tag. The
+# image job then pushes ghcr.io/t-crypt/berth with the same Linux binaries.
 # Release notes come from three places, first match wins:
 # notes/<tag>.md if it exists, the tag's section in CHANGELOG.md if it has
 # one, otherwise GitHub's auto-generated notes.
 # A tag with a pre-release label (v0.4.0-rc.1) publishes as a GitHub
 # pre-release. GitHub never returns a pre-release as releases/latest, so the
-# README's download link and `berth update` stay on the last release. Its
+# README's download link and `berth update` stay on the last release. Its image
+# gets the version tag only, and `latest` stays on the last release too. Its
 # notes are CHANGELOG.md's Unreleased section, from the branch it was cut on.
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The build runs third-party tools; only Publish gets the token.
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.1"
@@ -44,7 +51,10 @@ jobs:
           GOOS=windows GOARCH=amd64 go build -trimpath \
             -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" \
             -o dist/berth-windows-amd64.exe ./cmd/berth
-          cd dist && sha256sum berth-* > SHA256SUMS
+      - name: Package
+        run: contrib/packaging/packages.sh "${GITHUB_REF_NAME#v}" dist
+      - name: Sums
+        run: cd dist && sha256sum berth-* > SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,3 +86,42 @@ jobs:
             fi
           fi
           gh release create "$GITHUB_REF_NAME" dist/* --title "${GITHUB_REF_NAME}" --generate-notes
+
+  image:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/t-crypt/berth
+      BUILDKIT: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the published binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern berth-linux-amd64 --pattern berth-linux-arm64 --pattern SHA256SUMS
+          cd dist && sha256sum --check --strict --ignore-missing SHA256SUMS
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          tags=(--tag "$IMAGE:$version")
+          case "$GITHUB_REF_NAME" in
+            *-*) ;; # a pre-release never moves latest
+            *) tags+=(--tag "$IMAGE:latest") ;;
+          esac
+          docker buildx create --name berth --driver docker-container --driver-opt "image=$BUILDKIT"
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --builder berth --platform linux/amd64,linux/arm64 \
+            --file contrib/packaging/Dockerfile --build-context dist=dist \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${tags[@]}" --push .
+          docker logout ghcr.io

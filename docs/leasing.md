@@ -52,7 +52,9 @@
 - **Fail-open, never silent.** If the daemon is down, `berth run` still starts the engine
   but records it as an *unprotected run* that status shows (`--fail-closed` refuses). It
   keeps dialling, and re-attaches when a daemon answers, so a service that starts before
-  berthd at boot ends up leased.
+  berthd at boot ends up leased. Nothing checked that such an engine fits, so berthd leases it
+  the card once the driver shows the engine there, or shows room for it. Until then `berth run`
+  prints the reason and asks again every 2 s.
 - **Survives a daemon restart.** A running engine stays up when berthd restarts or is
   upgraded; `berth run` dials the new daemon and re-attaches by PID plus start time. Every
   run records its engine from the moment the engine starts, so a daemon that comes up while
@@ -61,6 +63,14 @@
   loaded onto a card an engine already holds. `--reattach-window` sets that time, and
   `[daemon] reattach_window` in `berth.toml` sets the default. When the window ends with an
   engine still due, berthd logs a warning with the number of runs, so the expiry is not silent.
+- **An engine whose `berth run` is gone.** If `berth run` itself is killed, its engine keeps
+  running and keeps the card. Run the same command again, as llama-swap does by itself, and the
+  new `berth run` takes the engine over: it gets the lease and drains the engine when a waiter
+  needs the card, with no reload. "The same" means the same `--as` name, command line, directory,
+  card and slice; changed environment variables do not count. Berth never takes over a parked,
+  containerised, training or lending engine, or one with a `--front`. The new run cannot show the
+  engine's output. On Linux it exits 1 when the engine ends on its own, because only the first
+  run could read the exit status.
 - **ComfyUI at a job boundary.** `--drain-comfyui` waits until ComfyUI's queue is empty
   before stopping it; a job in progress is never cut off.
 - **No juggling.** Two engines at the same priority drain each other: the last one asked for

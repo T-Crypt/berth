@@ -107,7 +107,7 @@ func TestPrefetchFilesFollowsLinks(t *testing.T) {
 func TestPrefetchAsksEveryFileOnce(t *testing.T) {
 	dir, one, two := modelTree(t)
 	g, ask, logs := fakeGateway(t, nil)
-	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}}, g.log())
 	if want := []string{one, two}; !slices.Equal(ask.asked, want) {
 		t.Errorf("asked %v, want %v", ask.asked, want)
 	}
@@ -128,7 +128,7 @@ func TestPrefetchWithoutAListIsSilent(t *testing.T) {
 		t.Error("asked for a file no engine named")
 		return nil
 	})
-	g.prefetch(&config.Engine{Name: "mine"})
+	g.prefetch(&config.Engine{Name: "mine"}, g.log())
 	if len(ask.asked) != 0 {
 		t.Errorf("asked %v, want nothing", ask.asked)
 	}
@@ -148,7 +148,7 @@ func TestPrefetchNamesEachFailure(t *testing.T) {
 		}
 		return nil
 	})
-	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir, gone}})
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir, gone}}, g.log())
 	if want := []string{one, two, gone}; !slices.Equal(ask.asked, want) {
 		t.Errorf("asked %v, want %v", ask.asked, want)
 	}
@@ -180,7 +180,7 @@ func TestPrefetchSkipsOnLowRAM(t *testing.T) {
 	g, ask, logs := fakeGateway(t, nil)
 	g.HeadroomFloor = 100
 	g.MemAvailable = func() (uint64, bool) { return 110, true }
-	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}}, g.log())
 	if len(ask.asked) != 0 {
 		t.Errorf("asked %v, want nothing", ask.asked)
 	}
@@ -196,7 +196,7 @@ func TestPrefetchSkipsOnHighPSI(t *testing.T) {
 	dir, _, _ := modelTree(t)
 	g, ask, logs := fakeGateway(t, nil)
 	g.MemPressure = func() (float64, bool) { return 25, true }
-	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}}, g.log())
 	if len(ask.asked) != 0 {
 		t.Errorf("asked %v, want nothing", ask.asked)
 	}
@@ -219,7 +219,7 @@ func TestPrefetchStopsMidListOnPSI(t *testing.T) {
 		}
 		return 25, true
 	}
-	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}}, g.log())
 	if want := []string{one}; !slices.Equal(ask.asked, want) {
 		t.Errorf("asked %v, want only %v", ask.asked, want)
 	}
@@ -235,7 +235,7 @@ func TestPrefetchRunsWhenPSIUnknown(t *testing.T) {
 	dir, one, two := modelTree(t)
 	g, ask, _ := fakeGateway(t, nil)
 	g.MemAvailable = func() (uint64, bool) { return 0, false }
-	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}})
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{dir}}, g.log())
 	if want := []string{one, two}; !slices.Equal(ask.asked, want) {
 		t.Errorf("asked %v, want %v", ask.asked, want)
 	}
@@ -246,7 +246,7 @@ func TestPrefetchRunsWhenPSIUnknown(t *testing.T) {
 // enough to have learned it.
 func TestPrefetchReportsNoPageCacheOnce(t *testing.T) {
 	g, ask, logs := fakeGateway(t, func(string) error { return pagecache.ErrUnsupported })
-	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{"/models/a.gguf", "/models/b.gguf"}})
+	g.prefetch(&config.Engine{Name: "mine", Prefetch: []string{"/models/a.gguf", "/models/b.gguf"}}, g.log())
 	if len(ask.asked) != 1 {
 		t.Errorf("%d asks, want the one that learned the answer: %v", len(ask.asked), ask.asked)
 	}

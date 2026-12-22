@@ -264,7 +264,8 @@ type Msg struct {
 	// both for the engine's lend call; LendID is the engine's ticket, on
 	// OpLent, OpReturn, OpReturned, and OpReattach. Kind names a failed lend
 	// (TooBig, Busy, Pending, Unsupported), and Retry says a return the
-	// engine refused should be asked again. On OpReattach, LendID names the
+	// engine refused should be asked again; on OpRefused, Retry says a
+	// re-attach refused now can be granted later. On OpReattach, LendID names the
 	// one lend the run still holds open and Lent is the bytes the engine
 	// gave with it, so the new daemon takes up the take-back where the old
 	// one stopped; Needs stays the lease's budget.
