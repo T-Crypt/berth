@@ -54,6 +54,14 @@ the log live; the expectations below quote its event kinds.
 | 8 | Containerized engine | `berth run --as comfyui -- python hog.py 8 polite`, then `berth run --as vllm --container vllm --priority foreground -- docker run --rm --name vllm --gpus all -v $PWD:/kit python:3.11-slim python /kit/hog.py 16 polite`, then `berth run --as comfyui2 --priority foreground -- python hog.py 8 polite` | The dockerized hog is never a stowaway: containerd-shim parents it, so the tree cannot reach it, but the lease named the container and Berth attributes its memory to the vllm lease from its first sighting. The drain stops the container with `docker stop -t 30 vllm` (the image's own SIGTERM, then SIGKILL) instead of signalling the wrapper, and the next grant waits for the driver to show the container's 16 GiB gone. A container Berth did not start stays a stowaway, reported by container id, never signalled. |
 | 9 | Parked engine beside a grant | Start a parkable engine under a lease with `park = "hook"` in its berth.toml entry: ComfyUI (`berth run --as comfyui -- python main.py --port 8188`), vLLM started with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`, or any engine that serves the Berth park protocol (contrib/PARK-PROTOCOL.md) with no URLs. Once it holds the card, `berth run --as b --priority foreground -- python hog.py 8 polite`; then send the parked engine a request (a prompt through the gateway, a job queued in the ComfyUI UI) | The drain asks the engine to park instead of stopping it: `lease.parked` names the weights now in RAM and the residual still on the card, the engine is never signalled, and the lease keeps its place in the queue. b is granted beside it, its `lease.granted` saying `beside parked comfyui (N MiB)`, while the parked residual stays within `park_residual_max` (2 GiB); above that the parked engine gives way first (`lease.park_evicted`, least recently parked first) and b takes the empty card. The parked engine's request resumes it: `lease.resumed`, the weights back on the card, the engine answers, and b is the one drained in its turn when the card is wanted again. |
 
+Three more scenarios run only as tests, because they are hard to time by hand:
+
+| # | Scenario | Test | Expected |
+|---|---|---|---|
+| 10 | Driver reset | `TestChaosScenario10DriverReset` | The driver stops answering and comes back with an empty process list. The holder keeps its lease until it ends, and the waiter is granted after that. |
+| 11 | OOM kill | `TestChaosScenario11OOMKill` | The kernel kills an engine and its `berth run`. The waiter is granted only after the driver stops listing the dead process. |
+| 12 | berthd dies mid-grant | `TestChaosScenario12DaemonKilledMidGrant` | berthd dies between the grant and the engine's start. The engine starts, re-attaches to the next berthd, and nobody else is granted the card before that. |
+
 ## Report a run
 
 Results, including the ones where Berth fell over, are welcome as issues.
