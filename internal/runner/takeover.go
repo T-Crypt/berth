@@ -6,7 +6,6 @@ package runner
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -52,7 +51,8 @@ func leftEngine(o Options) (runs.Record, bool) {
 	}
 	start := procs.System{}.StartTime
 	for _, r := range runs.List(runs.Dir(o.Socket), start) {
-		if r.Engine == o.Engine && r.Command == id && r.Reason != runs.ReasonKeepUp && r.WrapperState(start) == "exited" {
+		if r.Engine == o.Engine && r.Command == id && r.Reason != runs.ReasonKeepUp &&
+			r.WrapperState(start) == "exited" && !procs.Exited(r.PID) {
 			return r, true
 		}
 	}
@@ -61,18 +61,54 @@ func leftEngine(o Options) (runs.Record, bool) {
 
 // takeOver leases the card to an engine leftEngine found. berthd decides:
 // it checks the PID and start time, and gives one PID one lease, so of two
-// runs that ask, one gets it. nil means this run asks for the card the usual
-// way.
-func takeOver(o Options, r runs.Record, say func(string, ...any)) (*exec.Cmd, *proto.Conn, net.Conn) {
+// runs that ask, one gets it. A refusal for now is asked again: the engine
+// runs, so asking for the card the usual way would start a second copy. A nil
+// cmd means that there is nothing to take over any more; ok is false when
+// this run has waited as long as it may.
+func takeOver(o Options, r runs.Record, say func(string, ...any)) (cmd *exec.Cmd, conn *proto.Conn, raw net.Conn, ok bool) {
 	// The handle comes first and the start time is read again after it, so
 	// the handle cannot be for a later process with the same PID.
 	p, err := os.FindProcess(r.PID)
 	if err != nil || (procs.System{}).StartTime(r.PID) != r.Start {
-		return nil, nil, nil
+		return nil, nil, nil, true
 	}
+	var deadline time.Time
+	if o.Wait > 0 {
+		deadline = time.Now().Add(o.Wait)
+	}
+	said := ""
+	for {
+		m, conn, raw, err := askTakeover(o, r)
+		switch {
+		case err == nil && m.Op == proto.OpGranted:
+			say("took over %s (pid %d) as %s: its berth run is gone, the engine kept running", o.Engine, r.PID, m.Lease)
+			return &exec.Cmd{Process: p}, conn, raw, true
+		case err == nil && !m.Retry:
+			say("%s already runs as pid %d without its berth run, and berthd will not lease it (%s); asking for the card", o.Engine, r.PID, m.Reason)
+			return nil, nil, nil, true
+		case err != nil:
+			m.Reason = err.Error()
+		}
+		if m.Reason != said {
+			said = m.Reason
+			say("%s already runs as pid %d without its berth run and has no lease yet (%s); asking again", o.Engine, r.PID, m.Reason)
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			say("refused: gave up after %s; %s (pid %d) keeps running without a lease", o.Wait, o.Engine, r.PID)
+			return nil, nil, nil, false
+		}
+		time.Sleep(o.pollEvery())
+		if procs.Exited(r.PID) || (procs.System{}).StartTime(r.PID) != r.Start {
+			return nil, nil, nil, true
+		}
+	}
+}
+
+// askTakeover asks berthd once. The connection is open only on a grant.
+func askTakeover(o Options, r runs.Record) (proto.Msg, *proto.Conn, net.Conn, error) {
 	conn, raw, err := server.Dial(o.Socket)
 	if err != nil {
-		return nil, nil, nil
+		return proto.Msg{}, nil, nil, err
 	}
 	var m proto.Msg
 	if err = conn.Send(reattachMsg(o, r.PID, r.Start, &containerRef{}, false, newLine(nil))); err == nil {
@@ -80,25 +116,6 @@ func takeOver(o Options, r runs.Record, say func(string, ...any)) (*exec.Cmd, *p
 	}
 	if err != nil || m.Op != proto.OpGranted {
 		raw.Close()
-		why := m.Reason
-		if err != nil {
-			why = err.Error()
-		}
-		say("%s already runs as pid %d without its berth run, and berthd did not lease it (%s); asking for the card", o.Engine, r.PID, why)
-		return nil, nil, nil
 	}
-	say("took over %s (pid %d) as %s: its berth run is gone, the engine kept running", o.Engine, r.PID, m.Lease)
-	return &exec.Cmd{Process: p}, conn, raw
-}
-
-// errNotChild is how a taken-over engine ends: only a parent can read an
-// exit status.
-var errNotChild = errors.New("the engine is not a child of this run; its exit status is unknown")
-
-// waitGone returns once the process is no longer the engine that r names.
-func waitGone(r runs.Record) error {
-	for (procs.System{}).StartTime(r.PID) == r.Start {
-		time.Sleep(200 * time.Millisecond)
-	}
-	return errNotChild
+	return m, conn, raw, err
 }

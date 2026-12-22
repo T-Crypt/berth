@@ -230,3 +230,31 @@ func TestNoTakeoverWithoutAMatch(t *testing.T) {
 		}
 	})
 }
+
+// berthd says "not yet" to an engine that never had a lease while a leased
+// run is still due. The new run asks again: the card would be granted to it
+// after the window, and it would start a second copy beside the first.
+func TestTakeoverRefusedForNowStartsNoSecondCopy(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "berth.sock")
+	kill, engine := startWrapper(t, sock) // no berthd: it starts unleased
+	kill()
+	due := exec.Command("sleep", "30")
+	if err := due.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = due.Process.Kill(); _ = due.Wait() })
+	pid := due.Process.Pid
+	if _, err := runs.Write(runs.Dir(sock), runs.Record{Engine: "other", PID: pid, Start: procs.System{}.StartTime(pid), Started: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := daemonOn(t, sock, &usedCard{used: 1 << 30})
+	code, out := launch(runner.Options{Socket: sock, Engine: "qwen", Priority: "foreground",
+		Retry: 50 * time.Millisecond, Grace: time.Second, Argv: takeoverArgv})
+	waitFor(t, "a refusal for now", func() bool { return strings.Contains(out.String(), "asking again") })
+	waitFor(t, "the takeover", func() bool { return strings.Contains(out.String(), "took over qwen") })
+	if ls := b.Status().Leases; len(ls) != 1 || ls[0].PID != engine.PID {
+		t.Fatalf("leases = %+v, want one, on pid %d", ls, engine.PID)
+	}
+	_ = syscall.Kill(engine.PID, syscall.SIGTERM)
+	<-code
+}

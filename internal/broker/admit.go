@@ -78,6 +78,11 @@ func (b *Broker) offCard(r Request, pid int) string {
 			squat += s.proc.Used
 		}
 	}
+	if b.snap.Used > 0 {
+		// Per-process readings can add up to more than the card holds (#103),
+		// so the rest of the used memory caps them, as boundSquat does.
+		squat = min(squat, sat(b.snap.Used, b.snap.Baseline()+b.leaseBytes()+b.claimedBytes()+held))
+	}
 	var others []*lease
 	var budgets uint64
 	for _, l := range b.holders() {

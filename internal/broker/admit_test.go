@@ -116,3 +116,20 @@ func TestReattachReplacesALeaseNobodyHolds(t *testing.T) {
 	b.Tick(context.Background())
 	must(t, next)
 }
+
+// Per-process readings can exceed what the card holds (#103). They must not
+// keep a run off a card that a new request would get.
+func TestNeverLeasedRunIgnoresOvercountedSquatters(t *testing.T) {
+	b, c, _ := setup(t, procs.Fake{Starts: map[int]uint64{100: 1, 300: 1}})
+	b.cfg.RunsDir = t.TempDir()
+	b.cfg.ReattachWindow = time.Nanosecond
+	if _, err := runs.Write(b.cfg.RunsDir, runs.Record{Engine: "ghost", PID: 100, Start: 1, Reason: runs.ReasonStart}); err != nil {
+		t.Fatal(err)
+	}
+	c.set(gpu.Proc{PID: 300, Name: "desktop", Used: 20 * GiB})
+	c.used = 2 * GiB
+	b.Tick(context.Background())
+	if _, err := b.Reattach(Request{Engine: "ghost", Needs: 8 * GiB}, 100, 1); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -69,8 +69,8 @@
   needs the card, with no reload. "The same" means the same `--as` name, command line, directory,
   card and slice; changed environment variables do not count. Berth never takes over a parked,
   containerised, training or lending engine, or one with a `--front`. The new run cannot show the
-  engine's output, and it exits 1 when the engine ends on its own, because only the first run
-  could read the exit status.
+  engine's output. On Linux it exits 1 when the engine ends on its own, because only the first
+  run could read the exit status.
 - **ComfyUI at a job boundary.** `--drain-comfyui` waits until ComfyUI's queue is empty
   before stopping it; a job in progress is never cut off.
 - **No juggling.** Two engines at the same priority drain each other: the last one asked for

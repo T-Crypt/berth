@@ -278,7 +278,12 @@ func Run(o Options) int {
 	left, taken := runs.Record{}, false
 	if conn != nil {
 		if r, ok := leftEngine(o); ok {
-			if c, cn, rw := takeOver(o, r, say); c != nil {
+			c, cn, rw, ok := takeOver(o, r, say)
+			if !ok {
+				raw.Close()
+				return ExitRefused
+			}
+			if c != nil {
 				raw.Close()
 				cmd, conn, raw, left, taken = c, cn, rw, r, true
 			}
@@ -522,7 +527,7 @@ func Run(o Options) int {
 	}()
 
 	if taken {
-		err = waitGone(left)
+		err = waitGone(cmd.Process, left)
 	} else {
 		err = cmd.Wait()
 	}
