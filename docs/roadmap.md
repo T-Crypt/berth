@@ -65,8 +65,10 @@ and a standalone `llama-server` started on demand through the gateway.
 
 - **The park and lend protocol, version 1.** A small spec and a conformance kit an engine can run.
   Adapters in the engines themselves would let Berth stay the neutral broker instead of a wrapper.
-- **Packaging.** Distribution packages and a container image for people who will not install a Go
-  binary. The build harness stays the Go toolchain; packaging is a release artifact.
+- **Package repositories.** Releases after v0.7.0 carry deb, rpm and Arch packages and a container
+  image ([Install](install.md#linux-packages)). They have no signature and no apt, dnf or pacman
+  repository, so you download each upgrade. The build harness stays the Go toolchain; packages and
+  the image are release artifacts.
 - **Optional peers.** A model no engine here serves can go to a peer that lists it (`[[peer]]`),
   and a request for a model several peers serve goes to the peer where it is warm or the card is
   free. This is request routing between independent nodes. Each node keeps its own leases and its

@@ -28,6 +28,9 @@ systemctl --user restart berthd berth-harbor
 Restart `berth-gateway` too if you run it. On Windows, download `berth-windows-amd64.exe` from the same release, put
 it where your current `berth.exe` is, and restart Berth the way you started it.
 
+A pre-release also carries [Linux packages](install.md#linux-packages) and an image tagged with its version, such as
+`ghcr.io/t-crypt/berth:0.8.0-rc.1`. The image's `latest` tag stays on the latest release.
+
 Or build it with Go 1.27 or newer:
 
 ```sh

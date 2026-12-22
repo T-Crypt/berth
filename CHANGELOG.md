@@ -15,6 +15,11 @@ has a matching GitHub release whose body comes from its section below.
   cgroup names: `lxc:101` for a Proxmox LXC container, or a docker, podman or containerd id
   (`"3f2a9c1b0d4e*"` for a short one). Linux only. (#128)
 
+- Releases carry deb, rpm and Arch packages for amd64 and arm64, and a container image at
+  `ghcr.io/t-crypt/berth`. The host binary stays the recommended install. `berth update`
+  leaves a binary that a package installed alone and names the file to install, and
+  `berth service status` and `uninstall` see the units a package ships.
+
 ### Changed
 
 - Berth is beta. Linux with NVIDIA is the supported path; AMD, Windows, multi-GPU and VFIO
@@ -28,6 +33,7 @@ has a matching GitHub release whose body comes from its section below.
   `draining` for good. A `/slots` body cut by the read deadline, and a connection that is refused
   or not there yet, now wait and read again like a clean timeout. A genuine refused drain returns
   the lease to `active` (`lease.drain_refused`), and berthd asks again after 30 s. (#386)
+- `berth service install` creates `~/.config/systemd/user` on an account that has none.
 - The re-attach window no longer ends silently. When it ends with runs still due, berthd logs
   a warning with the number of runs and the window length. `docs/leasing.md` names the
   `--reattach-window` flag. (#300)
