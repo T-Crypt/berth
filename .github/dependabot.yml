@@ -14,6 +14,15 @@ updates:
     commit-message:
       prefix: "build(deps)"
 
+  - package-ecosystem: docker
+    directory: "/contrib/packaging"
+    schedule:
+      interval: weekly
+      day: monday
+    labels: ["dependencies"]
+    commit-message:
+      prefix: "build(deps)"
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
