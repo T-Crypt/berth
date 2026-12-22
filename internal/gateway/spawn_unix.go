@@ -6,6 +6,7 @@
 package gateway
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -17,3 +18,7 @@ import (
 func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
+
+// stopRun ends a run that still waits for its lease. SIGTERM reaches an
+// engine through its run, so one granted at that moment stops cleanly.
+func stopRun(p *os.Process) error { return p.Signal(syscall.SIGTERM) }

@@ -14,7 +14,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/proto"
@@ -66,27 +65,33 @@ func (g *Gateway) resume(ctx context.Context, e *config.Engine, switched bool) e
 // engine: the wake is what the gateway waits for, never the model list
 // the engine answers while parked.
 func (g *Gateway) waitForWake(ctx context.Context, engine string, since uint64) error {
-	deadline := time.Now().Add(g.ready())
+	wctx, cancel := context.WithTimeout(ctx, g.ready())
+	defer cancel()
 	conn, raw, err := server.Dial(g.Socket)
 	if err != nil {
 		return err
 	}
 	defer raw.Close()
+	// Recv blocks until berthd has an event, which a quiet node may not
+	// have for hours: the end of the wait closes the connection.
+	defer context.AfterFunc(wctx, func() { raw.Close() })()
 	if err := conn.Send(proto.Msg{Op: proto.OpEvents, Since: since, Watch: true}); err != nil {
 		return err
 	}
 	for {
 		m, err := conn.Recv()
-		if err != nil {
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case wctx.Err() != nil:
+			return &startError{code: "not_ready",
+				msg: fmt.Sprintf("%s is still waking after %s", engine, g.ready())}
+		case err != nil:
 			return err
 		}
 		if m.Op == proto.OpEvent && m.Event != nil &&
 			m.Event.Kind == proto.EvResumed && m.Event.Engine == engine {
 			return nil
-		}
-		if time.Now().After(deadline) {
-			return &startError{code: "not_ready",
-				msg: fmt.Sprintf("%s is still waking after %s", engine, g.ready())}
 		}
 	}
 }

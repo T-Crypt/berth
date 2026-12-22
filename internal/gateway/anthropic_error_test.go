@@ -6,6 +6,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -106,7 +107,7 @@ func TestAnthropicStartFailureShapes(t *testing.T) {
 func TestAnthropicOverloadedError(t *testing.T) {
 	g := &Gateway{Log: slogDiscard()}
 	w := httptest.NewRecorder()
-	g.startFailed(w, "e", "m", &startError{code: "no_berth", msg: "e got no berth: gave up"}, true)
+	g.startFailed(context.Background(), w, "e", "m", &startError{code: "no_berth", msg: "e got no berth: gave up"}, true)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status %d, want 503", w.Code)
 	}

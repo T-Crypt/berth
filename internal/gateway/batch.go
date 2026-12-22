@@ -62,7 +62,7 @@ func (g *Gateway) apiBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if !req.End {
 		if e, ok := g.launchable(req.Engine); ok {
-			g.switchTo(e)
+			g.switchTo(r.Context(), e)
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

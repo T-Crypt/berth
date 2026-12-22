@@ -221,6 +221,50 @@ LAN, at this port instead of ComfyUI's, and none of them can send work to a Comf
 The port serves only ComfyUI's routes: the gateway's `/v1/berth/switch` and the chat routes stay on
 the keyed port. Like the gateway, it listens on loopback only.
 
+## Find a request in the log
+
+The gateway answers each request with one `X-Request-ID` header, on errors, refusals and streams too. It puts
+the same value in `request_id` on each log line it writes for that request:
+
+```sh
+journalctl --user -u berth-gateway | grep request_id=op-42
+```
+
+- Send your own `X-Request-ID` and the gateway keeps it when it is one value of 1 to 64 letters, digits, `.`, `_`
+  or `-`. It replaces any other value with a new random ID, so a client cannot forge a log line.
+- The engine, the fallback or the peer gets the same ID in `X-Request-ID`. When it answers with an ID of its own,
+  the gateway drops that one.
+- The lines about an engine start carry the ID of the request that began the start. Requests that join it log
+  under their own IDs.
+- The gateway logs starts, refused starts, fallbacks and failures. A request that an engine answers leaves no line.
+- Lines about the gateway's own files and its background work carry no `request_id`. The HTTP server refuses a
+  request it cannot parse before the gateway sees it, so that answer has no ID.
+
+## Timeouts and cancelled requests
+
+| What happens | What the gateway does |
+|---|---|
+| The client leaves while the start is in line for the card | It ends the request. When no other request waits on that start, it takes the start out of the line, so the start does not drain the holder later. |
+| The client leaves while the engine loads | It ends the request. The engine holds the card by then and keeps loading for the next request. |
+| The client leaves while the engine answers | It closes its connection to the engine. An engine that watches its connection then stops generating. |
+| The engine stalls, before its first byte or in the middle of a stream | It waits. The gateway sets no limit on an answer, because a long prefill and a stalled engine look the same from outside. Set a read timeout in your client. |
+| The start estimate passes | Nothing changes. `X-Berth-Start-Estimate` is a lower bound for the client to read, and the gateway never acts on it. |
+| `--ready` passes (10 minutes by default) | It answers 503 `not_ready`, or one error event on a stream. A start still in line leaves it, and an engine that is loading goes on. |
+| The engine refuses or drops the connection before it answers | It answers 502 with an empty body. On a stream that already has its headers, the stream ends with no error event. |
+
+Some starts stay in line after the last client leaves:
+
+- A start for an engine that names a `fallback`. Later requests are meant to land on it.
+- A start from `/v1/berth/switch`, `/v1/berth/batch` or the wake page. You asked for the engine, so it comes up
+  after the call returns.
+- A start that a gateway began before it was restarted.
+- The wake of a parked engine. The request ends, and berthd still wakes the engine when its turn comes.
+
+A client that times out and retries joins the line again at the end. If your client gives up sooner than a start
+takes, stream the request, raise the client's timeout, or name an engine to `/v1/berth/switch` first.
+
+A request for an engine that is draining waits until the drain ends, and `--ready` starts after that.
+
 ## What a switch costs
 
 The gateway runs a start and sees both ends of it: the grant its run printed, which is

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -27,7 +28,7 @@ import (
 // for its end while a follower feeds its log to the tail and the
 // journal. The run writes the log file, not gateway pipes, so a gateway
 // that exits cannot break its output.
-func (g *Gateway) spawnRun(name string, s *started, o runner.Options) (int, error) {
+func (g *Gateway) spawnRun(name string, s *started, o runner.Options, log *slog.Logger) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 0, err
@@ -53,12 +54,15 @@ func (g *Gateway) spawnRun(name string, s *started, o runner.Options) (int, erro
 	cmd := exec.Command(full[0], full[1:]...)
 	detach(cmd)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	g.log().Info("gateway starting engine", "engine", name, "log", logPath)
+	log.Info("gateway starting engine", "engine", name, "log", logPath)
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
 		return 0, err
 	}
 	logFile.Close() // the run and its engine own the file now
+	g.mu.Lock()
+	s.proc = cmd.Process
+	g.mu.Unlock()
 	g.putRecord(engineRec{Engine: name, PID: cmd.Process.Pid,
 		Start: procs.System{}.StartTime(cmd.Process.Pid), Started: time.Now()})
 	stop := make(chan struct{})

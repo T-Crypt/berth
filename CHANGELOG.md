@@ -14,6 +14,9 @@ has a matching GitHub release whose body comes from its section below.
 - `container` on a `[[claim]]` matches the container a process runs in, by globs on the id its
   cgroup names: `lxc:101` for a Proxmox LXC container, or a docker, podman or containerd id
   (`"3f2a9c1b0d4e*"` for a short one). Linux only. (#128)
+- Each gateway response carries an `X-Request-ID`, and so do the engine's request and the gateway's
+  log lines for it. A queued start leaves the line when its last client disconnects, and
+  `docs/gateway.md` describes timeouts and cancelled requests. (#382)
 
 ### Changed
 

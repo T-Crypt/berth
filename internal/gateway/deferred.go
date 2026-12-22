@@ -120,7 +120,7 @@ func (g *Gateway) deferPrompt(w http.ResponseWriter, r *http.Request, e *config.
 	}
 	g.saveBook()
 	g.mu.Unlock()
-	g.log().Info("comfyui job queued until the card is free", "id", job.ID, "why", why, "queued", pending)
+	g.logFor(r.Context()).Info("comfyui job queued until the card is free", "id", job.ID, "why", why, "queued", pending)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Berth-Deferred", why)
 	_ = json.NewEncoder(w).Encode(map[string]any{"prompt_id": job.ID, "number": pending, "node_errors": map[string]any{}})
