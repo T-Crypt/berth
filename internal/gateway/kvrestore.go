@@ -14,6 +14,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/config"
@@ -29,14 +30,14 @@ var kvRestoreTimeout = 30 * time.Second
 // where the kernel kept the pages. It waits as long as the start itself
 // may; a platform without the page-cache interface says so once, and
 // warming stays best effort.
-func (g *Gateway) kvWarm(e *config.Engine, wait time.Duration) {
-	bearer, ok := g.kvBearer(e)
+func (g *Gateway) kvWarm(e *config.Engine, wait time.Duration, log *slog.Logger) {
+	bearer, ok := g.kvBearer(e, log)
 	if !ok {
 		return
 	}
 	idx, err := kvsnap.New(e.KVSnapshots)
 	if err != nil {
-		g.log().Debug("kv snapshot ledger did not open", "engine", e.Name, "err", err)
+		log.Debug("kv snapshot ledger did not open", "engine", e.Name, "err", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(httpauth.WithBearer(context.Background(), bearer), wait)
@@ -49,13 +50,13 @@ func (g *Gateway) kvWarm(e *config.Engine, wait time.Duration) {
 			if err := idx.Warm(key); err != nil {
 				// A page cache the kernel does not expose here is no
 				// mistake to fix; the restore then reads the SSD once.
-				g.log().Debug("kv snapshots not warmed", "engine", e.Name, "err", err)
+				log.Debug("kv snapshots not warmed", "engine", e.Name, "err", err)
 			}
 			return
 		case errors.Is(err, kvsnap.ErrNoModel):
 			// llama-swap lists every model it can load: no identity, no
 			// snapshot, by design.
-			g.log().Debug("kv snapshots skip the engine", "engine", e.Name, "err", err)
+			log.Debug("kv snapshots skip the engine", "engine", e.Name, "err", err)
 			return
 		case ctx.Err() != nil:
 			return // the engine never named a model during its start
@@ -72,14 +73,14 @@ func (g *Gateway) kvWarm(e *config.Engine, wait time.Duration) {
 // returns: every slot the ledger holds for the engine's model restores its
 // newest snapshot. Nothing for another model is in the ledger's answer, so
 // a snapshot never crosses models.
-func (g *Gateway) kvRestore(e *config.Engine) {
-	bearer, ok := g.kvBearer(e)
+func (g *Gateway) kvRestore(e *config.Engine, log *slog.Logger) {
+	bearer, ok := g.kvBearer(e, log)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(httpauth.WithBearer(context.Background(), bearer), kvRestoreTimeout)
 	defer cancel()
-	log := g.log().With("engine", e.Name)
+	log = log.With("engine", e.Name)
 	idx, err := kvsnap.New(e.KVSnapshots)
 	if err != nil {
 		log.Warn("kv snapshot ledger did not open", "err", err)
@@ -113,12 +114,12 @@ func (g *Gateway) kvRestore(e *config.Engine) {
 
 // kvBearer resolves the engine's own credential, the one its slot calls
 // answer to; the gateway re-reads it on every restore, as the runs do.
-func (g *Gateway) kvBearer(e *config.Engine) (string, bool) {
+func (g *Gateway) kvBearer(e *config.Engine, log *slog.Logger) (string, bool) {
 	bearer, err := e.APIKey()
 	if err != nil {
 		// A credential that will not resolve is the entry's problem, and
 		// the engine will refuse the call in its own words.
-		g.log().Debug("kv snapshots without a credential", "engine", e.Name, "err", err)
+		log.Debug("kv snapshots without a credential", "engine", e.Name, "err", err)
 		return "", false
 	}
 	return bearer, true

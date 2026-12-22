@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -48,7 +49,7 @@ func (g *Gateway) apiLoad(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, fmt.Sprintf("%s does not list a model %q", req.Engine, req.Model))
 		return
 	}
-	g.load(e.Name, e.URL, req.Model)
+	g.load(e.Name, e.URL, req.Model, g.logFor(r.Context()))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(struct {
@@ -59,7 +60,7 @@ func (g *Gateway) apiLoad(w http.ResponseWriter, r *http.Request) {
 
 // load asks llama-swap for the model in the background; a second ask while
 // one is under way joins it.
-func (g *Gateway) load(engine, base, model string) {
+func (g *Gateway) load(engine, base, model string, log *slog.Logger) {
 	k := loadKey{engine, model}
 	g.mu.Lock()
 	if g.loads == nil {
@@ -71,7 +72,7 @@ func (g *Gateway) load(engine, base, model string) {
 	}
 	g.loads[k] = true
 	g.mu.Unlock()
-	g.log().Info("loading a model", "engine", engine, "model", model)
+	log.Info("loading a model", "engine", engine, "model", model)
 	go func() {
 		defer func() {
 			g.mu.Lock()
@@ -94,7 +95,7 @@ func (g *Gateway) load(engine, base, model string) {
 			}
 		}
 		if err != nil {
-			g.log().Warn("load failed", "engine", engine, "model", model, "err", err)
+			log.Warn("load failed", "engine", engine, "model", model, "err", err)
 		}
 	}()
 }

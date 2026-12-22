@@ -90,11 +90,11 @@ func (g *Gateway) waitPrimary(ctx context.Context, e *config.Engine, w http.Resp
 // name, and marks the response, a header while the headers are still open
 // and an SSE comment once the preamble is already on the wire. It returns
 // the base URL to proxy to and the body to send.
-func (g *Gateway) tookFallback(w http.ResponseWriter, preamble bool, e, fb *config.Engine, waited time.Duration, body []byte) (string, []byte) {
+func (g *Gateway) tookFallback(ctx context.Context, w http.ResponseWriter, preamble bool, e, fb *config.Engine, waited time.Duration, body []byte) (string, []byte) {
 	if e.FallbackModel != "" {
 		body = rewriteModel(body, e.FallbackModel)
 	}
-	g.log().Info("gateway request fell back", "engine", e.Name, "fallback", fb.Name, "waited", waited.Round(time.Millisecond))
+	g.logFor(ctx).Info("gateway request fell back", "engine", e.Name, "fallback", fb.Name, "waited", waited.Round(time.Millisecond))
 	if preamble {
 		fmt.Fprintf(w, ": berth: fallback %s\n\n", fb.Name)
 		_ = http.NewResponseController(w).Flush()

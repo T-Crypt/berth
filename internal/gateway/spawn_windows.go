@@ -6,6 +6,7 @@
 package gateway
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -20,3 +21,7 @@ func detach(cmd *exec.Cmd) {
 	}
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 }
+
+// stopRun ends a run that still waits for its lease. Windows has no SIGTERM
+// to send; the job object takes an engine granted at that moment with it.
+func stopRun(p *os.Process) error { return p.Kill() }

@@ -21,7 +21,7 @@ import (
 // switchTo starts the engine in the background under a lease, the way a
 // request for one of its models would; the caller reads the engine's state
 // to follow it. A second ask while a start is under way joins it.
-func (g *Gateway) switchTo(e *config.Engine) {
+func (g *Gateway) switchTo(ctx context.Context, e *config.Engine) {
 	g.mu.Lock()
 	if g.wakes == nil {
 		g.wakes = map[string]*wake{}
@@ -34,15 +34,15 @@ func (g *Gateway) switchTo(e *config.Engine) {
 	if already {
 		return
 	}
-	g.log().Info("switching the card", "engine", e.Name)
+	g.logFor(ctx).Info("switching the card", "engine", e.Name)
 	go func() {
 		// The start outlives the request that asked for it: a closed tab
 		// still leaves the engine coming up, bounded by the gateway's ready.
-		ctx, cancel := context.WithTimeout(context.Background(), g.ready())
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.ready())
 		defer cancel()
 		err := g.ensure(ctx, e, true)
 		if err != nil {
-			g.log().Warn("switch failed", "engine", e.Name, "err", err)
+			g.logFor(ctx).Warn("switch failed", "engine", e.Name, "err", err)
 		}
 		g.mu.Lock()
 		g.wakes[e.Name] = &wake{err: err}
@@ -77,7 +77,7 @@ func (g *Gateway) apiSwitch(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, fmt.Sprintf("no engine %q with a start command in berth.toml", name))
 		return
 	}
-	g.switchTo(e)
+	g.switchTo(r.Context(), e)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(guiStatus{State: "waiting", Message: "Asking berth for the card"})

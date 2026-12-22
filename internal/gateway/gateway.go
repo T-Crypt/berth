@@ -24,8 +24,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -136,6 +136,12 @@ type started struct {
 	pos      *position
 	grantAt  time.Time
 	recorded bool
+
+	// The requests waiting on this start, and what ends it when the last
+	// one leaves while it is still in line for the card. Under g.mu.
+	waiters   int
+	proc      *os.Process // the run process, once it is started
+	withdrawn bool
 }
 
 // failure is an engine whose start died before it answered. A start that
@@ -259,7 +265,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("/history/", g.comfyProxy)
 	mux.HandleFunc("/view", g.comfyProxy)
 	mux.HandleFunc("/upload/", g.comfyProxy)
-	return g.guard(mux)
+	return withRequestID(g.guard(mux))
 }
 
 // guard admits a request only with the key, a loopback Host and no Origin.
@@ -345,7 +351,7 @@ func (g *Gateway) engineAuth(entry *config.Engine, r *http.Request) {
 	}
 	key, err := entry.APIKey()
 	if err != nil {
-		g.log().Warn("engine key not resolved", "engine", entry.Name, "err", err)
+		g.logFor(r.Context()).Warn("engine key not resolved", "engine", entry.Name, "err", err)
 		return
 	}
 	if key != "" {
@@ -983,14 +989,14 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 			var err error
 			fb, waited, err = g.waitPrimary(r.Context(), t.engine, w)
 			if err != nil {
-				g.sseFailure(w, t.engine.Name, req.Model, err, anthropic)
+				g.sseFailure(r.Context(), w, t.engine.Name, req.Model, err, anthropic)
 				return
 			}
 		} else {
 			var err error
 			fb, waited, err = g.waitPrimary(r.Context(), t.engine, nil)
 			if err != nil {
-				g.startFailed(w, t.engine.Name, req.Model, err, anthropic)
+				g.startFailed(r.Context(), w, t.engine.Name, req.Model, err, anthropic)
 				return
 			}
 		}
@@ -1001,7 +1007,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 	// own key when it has one: the client's node key is a credential for
 	// this gateway and goes no further, a fallback included.
 	if fb != nil {
-		base, body = g.tookFallback(w, preamble, t.engine, fb, waited, body)
+		base, body = g.tookFallback(r.Context(), w, preamble, t.engine, fb, waited, body)
 		g.engineAuth(fb, r)
 	} else {
 		g.engineAuth(g.engineEntry(t), r)
@@ -1011,8 +1017,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, "engine url: "+err.Error())
 		return
 	}
-	p := httputil.NewSingleHostReverseProxy(u)
-	p.FlushInterval = -1 // stream tokens as the engine sends them
+	p := g.proxyTo(u, w, r)
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.Host = u.Host
@@ -1042,13 +1047,13 @@ func ssePreamble(w http.ResponseWriter) {
 // event, then DONE as its own event. A client joins the data lines of one
 // event, so the two on one event read as JSON followed by "[DONE]", which does
 // not parse.
-func (g *Gateway) sseFailure(w http.ResponseWriter, engine, what string, err error, anthropic bool) {
+func (g *Gateway) sseFailure(ctx context.Context, w http.ResponseWriter, engine, what string, err error, anthropic bool) {
 	code := ""
 	var se *startError
 	if errors.As(err, &se) {
 		code = se.code
 	}
-	g.log().Warn("gateway start failed", "engine", engine, "request", what, "code", code, "err", err)
+	g.logFor(ctx).Warn("gateway start failed", "engine", engine, "request", what, "code", code, "err", err)
 	if anthropic {
 		b, _ := json.Marshal(map[string]any{
 			"type": "error",
@@ -1091,7 +1096,7 @@ func (g *Gateway) wait(w http.ResponseWriter, r *http.Request) {
 	}
 	if !t.live {
 		if err := g.ensure(r.Context(), t.engine, false); err != nil {
-			g.startFailed(w, t.engine.Name, model, err, false)
+			g.startFailed(r.Context(), w, t.engine.Name, model, err, false)
 			return
 		}
 	}
@@ -1101,13 +1106,13 @@ func (g *Gateway) wait(w http.ResponseWriter, r *http.Request) {
 
 // startFailed answers a request whose engine would not come up: a 503
 // carrying the reason code a client can branch on, in the route's error shape.
-func (g *Gateway) startFailed(w http.ResponseWriter, engine, what string, err error, anthropic bool) {
+func (g *Gateway) startFailed(ctx context.Context, w http.ResponseWriter, engine, what string, err error, anthropic bool) {
 	code := ""
 	var se *startError
 	if errors.As(err, &se) {
 		code = se.code
 	}
-	g.log().Warn("gateway start failed", "engine", engine, "request", what, "code", code, "err", err)
+	g.logFor(ctx).Warn("gateway start failed", "engine", engine, "request", what, "code", code, "err", err)
 	if se != nil && se.retry > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int((se.retry+time.Second-1)/time.Second)))
 	}
@@ -1167,9 +1172,9 @@ func (g *Gateway) ComfyUIHandler() http.Handler {
 	mux.HandleFunc("POST /prompt", prompt)
 	mux.HandleFunc("POST /api/prompt", prompt)
 	mux.HandleFunc("/", g.comfyProxy)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return withRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keepHost{}, true)))
-	})
+	}))
 }
 
 // keepHost marks a request on ComfyUI's port: it reaches ComfyUI with the
@@ -1194,8 +1199,16 @@ func (g *Gateway) comfyPrompt(w http.ResponseWriter, r *http.Request, switched b
 		}
 	}
 	if !t.live {
+		// net/http notices that a client left only once the body is read,
+		// so read it before the wait: a workflow whose client is gone must
+		// not run when ComfyUI comes up.
+		body, ok := readLimitedBody(w, r, maxRequestBody, false)
+		if !ok {
+			return
+		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		if err := g.ensure(r.Context(), t.engine, switched); err != nil {
-			g.startFailed(w, t.engine.Name, "prompt", err, false)
+			g.startFailed(r.Context(), w, t.engine.Name, "prompt", err, false)
 			return
 		}
 	}
@@ -1229,13 +1242,11 @@ func (g *Gateway) comfyProxyTo(t target, w http.ResponseWriter, r *http.Request)
 		apiError(w, http.StatusInternalServerError, "engine url: "+err.Error())
 		return
 	}
-	p := httputil.NewSingleHostReverseProxy(u)
-	p.FlushInterval = -1 // stream progress as ComfyUI sends it
 	g.engineAuth(g.engineEntry(t), r)
 	if r.Context().Value(keepHost{}) == nil {
 		r.Host = u.Host
 	}
-	p.ServeHTTP(w, r)
+	g.proxyTo(u, w, r).ServeHTTP(w, r)
 }
 
 // ensure starts e under a lease unless this gateway already has, then waits
@@ -1288,7 +1299,7 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 		}
 		if err := g.checkHeadroom(e); err != nil {
 			g.mu.Unlock()
-			g.log().Warn("gateway start refused", "engine", e.Name, "err", err)
+			g.logFor(ctx).Warn("gateway start refused", "engine", e.Name, "err", err)
 			return err
 		}
 		if f := g.failed[e.Name]; f != nil {
@@ -1303,7 +1314,9 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 		g.running[e.Name] = s
 		starting = true
 	}
+	s.waiters++
 	g.mu.Unlock()
+	defer g.leave(ctx, e, s)
 	if starting {
 		// This gateway runs the start, so its switch gets measured. The
 		// engine's position is read now, before its reads begin: the
@@ -1317,14 +1330,14 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 		if len(e.Prefetch) > 0 {
 			// The run takes the lease and the drain starts; the disk is
 			// free while that happens, so the reads go first.
-			go g.prefetch(e)
+			go g.prefetch(e, g.logFor(ctx))
 		}
 		if e.KVSnapshots != "" {
 			// The same wait warms the engine's saved prompt caches, so the
 			// restore below reads the page cache where it can.
-			go g.kvWarm(e, ready)
+			go g.kvWarm(e, ready, g.logFor(ctx))
 		}
-		go g.run(e, s, ready, switched)
+		go g.run(e, s, ready, switched, g.logFor(ctx))
 	} else if switched {
 		// A start no person asked for is already queued, and may have
 		// lost a juggle: the person's switch goes to its lease.
@@ -1338,12 +1351,15 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 			if starting && e.KVSnapshots != "" {
 				// Only the start this gateway ran restores: its slots are
 				// empty, and the restore lands before the first request.
-				g.kvRestore(e)
+				g.kvRestore(e, g.logFor(ctx))
 			}
 			return nil
 		}
 		select {
 		case <-s.exited:
+			if s.why != nil && s.why.code == codeWithdrawn && ctx.Err() == nil {
+				return g.ensure(ctx, e, switched) // joined a start its last client had just left
+			}
 			return s.why
 		case <-ctx.Done():
 			return ctx.Err()
@@ -1352,6 +1368,45 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 		if time.Now().After(deadline) {
 			return g.queued(e, &startError{code: "not_ready", msg: fmt.Sprintf("%s did not answer within %s", e.Name, ready)})
 		}
+	}
+}
+
+// codeWithdrawn marks a start that ended because its last client left.
+const codeWithdrawn = "withdrawn"
+
+// leaveLook is how long leave looks for the run's place in line: a run
+// started a moment ago is not there yet.
+const leaveLook = 3 * time.Second
+
+// leave takes one request off a start. When its client left, no other
+// request waits on the start and berthd shows it in line for the card, the
+// run is stopped, so it does not drain the holder later for nobody. A start
+// that got the card goes on, and so does one a previous gateway began.
+func (g *Gateway) leave(ctx context.Context, e *config.Engine, s *started) {
+	g.mu.Lock()
+	s.waiters--
+	g.mu.Unlock()
+	// Only a client's request ends a start: the gateway's own work has no
+	// request ID, and its context ends when the gateway stops.
+	if requestID(ctx) == "" || !errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	for end := time.Now().Add(leaveLook); time.Now().Before(end); time.Sleep(leavingEvery) {
+		st := g.nodeStatus()
+		inLine := st != nil && slices.ContainsFunc(st.Waiting, func(l proto.Lease) bool { return l.Engine == e.Name })
+		g.mu.Lock()
+		if s.waiters > 0 || s.withdrawn || s.answered || s.pos == nil || !s.grantAt.IsZero() || g.running[e.Name] != s {
+			g.mu.Unlock()
+			return
+		}
+		if inLine && s.proc != nil {
+			s.withdrawn = true
+			g.logFor(ctx).Info("gateway withdraws a queued start; its last client left", "engine", e.Name)
+			_ = stopRun(s.proc)
+			g.mu.Unlock()
+			return
+		}
+		g.mu.Unlock()
 	}
 }
 
@@ -1438,19 +1493,22 @@ func (g *Gateway) memPressure() (float64, bool) {
 // adopts the engine instead of starting it again. The start waits for
 // the berth no longer than the request that asked for it, so a start
 // the client gave up on cannot fire hours later and take the card.
-func (g *Gateway) run(e *config.Engine, s *started, wait time.Duration, switched bool) {
+func (g *Gateway) run(e *config.Engine, s *started, wait time.Duration, switched bool, log *slog.Logger) {
 	o := runner.OptionsFor(e, runner.Over{Socket: g.Socket, Group: e.Name, Wait: wait, Switched: switched})
-	code, err := g.spawnRun(e.Name, s, o)
+	code, err := g.spawnRun(e.Name, s, o, log)
 	if err != nil {
-		g.log().Error("gateway could not start the engine process", "engine", e.Name, "err", err)
+		log.Error("gateway could not start the engine process", "engine", e.Name, "err", err)
 		s.why = &startError{code: "start_failed", msg: fmt.Sprintf("%s could not be started: %v", e.Name, err)}
 	} else {
 		s.code = code
-		g.log().Info("gateway engine exited", "engine", e.Name, "code", code)
+		log.Info("gateway engine exited", "engine", e.Name, "code", code)
 	}
 	g.mu.Lock()
 	delete(g.running, e.Name)
 	if !s.answered {
+		if s.withdrawn {
+			s.why = &startError{code: codeWithdrawn, msg: e.Name + " was not started: its last client left"}
+		}
 		if s.why == nil {
 			s.why = classify(e.Name, s.code, s.stderr.String(), s.output.String())
 		}
@@ -1467,7 +1525,7 @@ func (g *Gateway) run(e *config.Engine, s *started, wait time.Duration, switched
 			}
 			f.n++
 			f.err, f.until = s.why, time.Now().Add(cooldown(f.n))
-			g.log().Warn("gateway start cooling down", "engine", e.Name, "failed_in_a_row", f.n,
+			log.Warn("gateway start cooling down", "engine", e.Name, "failed_in_a_row", f.n,
 				"next_start_in", cooldown(f.n), "cause", s.why.msg)
 		}
 	}
