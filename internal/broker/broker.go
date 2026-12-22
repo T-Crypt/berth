@@ -598,6 +598,7 @@ type Broker struct {
 
 	mu       sync.Mutex
 	snap     gpu.Snapshot
+	stranded strandedMem // memory the total still counts for ended processes (#397)
 	probeErr error
 	// cardAddr is the governed card's PCI function in sysfs form
 	// ("0000:01:00.0"), remembered from the last successful snapshot and
@@ -950,6 +951,7 @@ func (b *Broker) Tick(ctx context.Context) {
 		// now is the one the returned event names.
 		b.setCard("", gpu.DriverFor(b.cardAddr))
 	}
+	b.noteStranded(snap, now)
 	b.snap = snap
 	b.recordDescendants()
 	b.refreshScopes()
@@ -1906,7 +1908,15 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 	for _, h := range pending {
 		leaving += b.budget(h)
 	}
+	// Memory of a process that just ended is on its way back too, although
+	// the driver's total still counts it. Draining a holder for it would stop
+	// an engine this waiter does not need (#397).
+	stranded := b.strandedBytes()
+	leaving += stranded
 	if avail+leaving >= w.needs {
+		if len(pending) == 0 {
+			return false, fmt.Sprintf("waiting for the driver to free %d MiB of an ended process", stranded/gpu.MiB), nil
+		}
 		return false, "waiting for " + describe(pending) + " to free memory", nil
 	}
 	// Making room step 3 (docs/design.md): before a park or a drain, a holder
