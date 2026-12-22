@@ -1,0 +1,104 @@
+// Copyright 2026 Trevin Tindall (T-Crypt)
+// SPDX-License-Identifier: Apache-2.0
+
+package runner
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/T-Crypt/berth/internal/procs"
+	"github.com/T-Crypt/berth/internal/proto"
+	"github.com/T-Crypt/berth/internal/runs"
+	"github.com/T-Crypt/berth/internal/server"
+)
+
+// An engine outlives a berth run that is killed: it keeps the card, and
+// nothing is left to drain it. The next berth run of the same command would
+// wait on that engine forever (#300), and a second copy could not bind its
+// port. So that run takes the engine over: it asks berthd for the lease of
+// the running PID and stands in for the berth run that is gone.
+
+// commandID identifies what a run starts: the command, the directory it runs
+// in, the card and the slice. Two runs with the same ID start the same
+// engine. It is "" for a run that holds state a later run cannot know (a
+// park, a front port, an open lend, a container, a training), so nothing
+// takes that engine over.
+func commandID(o Options) string {
+	if o.Front != "" || o.Checkpoint || o.Park != nil || o.Hook || o.Lend != nil ||
+		o.Container != "" || o.Compose != "" || o.Training || o.Exclusive || len(o.Argv) == 0 {
+		return ""
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{wd, o.Card, o.Slice}, o.Argv...), "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// leftEngine is the record of a running engine this command started under a
+// berth run that is gone, and whether there is one.
+func leftEngine(o Options) (runs.Record, bool) {
+	id := commandID(o)
+	if id == "" {
+		return runs.Record{}, false
+	}
+	start := procs.System{}.StartTime
+	for _, r := range runs.List(runs.Dir(o.Socket), start) {
+		if r.Engine == o.Engine && r.Command == id && r.Reason != runs.ReasonKeepUp && r.WrapperState(start) == "exited" {
+			return r, true
+		}
+	}
+	return runs.Record{}, false
+}
+
+// takeOver leases the card to an engine leftEngine found. berthd decides:
+// it checks the PID and start time, and gives one PID one lease, so of two
+// runs that ask, one gets it. nil means this run asks for the card the usual
+// way.
+func takeOver(o Options, r runs.Record, say func(string, ...any)) (*exec.Cmd, *proto.Conn, net.Conn) {
+	// The handle comes first and the start time is read again after it, so
+	// the handle cannot be for a later process with the same PID.
+	p, err := os.FindProcess(r.PID)
+	if err != nil || (procs.System{}).StartTime(r.PID) != r.Start {
+		return nil, nil, nil
+	}
+	conn, raw, err := server.Dial(o.Socket)
+	if err != nil {
+		return nil, nil, nil
+	}
+	var m proto.Msg
+	if err = conn.Send(reattachMsg(o, r.PID, r.Start, &containerRef{}, false, newLine(nil))); err == nil {
+		m, err = conn.Recv()
+	}
+	if err != nil || m.Op != proto.OpGranted {
+		raw.Close()
+		why := m.Reason
+		if err != nil {
+			why = err.Error()
+		}
+		say("%s already runs as pid %d without its berth run, and berthd did not lease it (%s); asking for the card", o.Engine, r.PID, why)
+		return nil, nil, nil
+	}
+	say("took over %s (pid %d) as %s: its berth run is gone, the engine kept running", o.Engine, r.PID, m.Lease)
+	return &exec.Cmd{Process: p}, conn, raw
+}
+
+// errNotChild is how a taken-over engine ends: only a parent can read an
+// exit status.
+var errNotChild = errors.New("the engine is not a child of this run; its exit status is unknown")
+
+// waitGone returns once the process is no longer the engine that r names.
+func waitGone(r runs.Record) error {
+	for (procs.System{}).StartTime(r.PID) == r.Start {
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errNotChild
+}

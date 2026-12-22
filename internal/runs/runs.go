@@ -42,6 +42,11 @@ type Record struct {
 	// still locks the node: berth run will not start an engine without
 	// berthd, and a new berthd refuses other requests until it re-attaches.
 	Training bool `json:"training,omitempty"`
+	// Command identifies what the run started, so a later berth run of the
+	// same command can take over an engine whose own berth run is gone. It
+	// is a hash: a command line can hold a key. Empty for a run that nothing
+	// may take over.
+	Command string `json:"command,omitempty"`
 }
 
 // Unprotected is true for a record whose engine runs without a lease. A
@@ -98,6 +103,17 @@ func Write(dir string, r Record) (func(), error) {
 		return func() {}, err
 	}
 	return func() { os.Remove(p) }, nil
+}
+
+// Read returns the record for pid, and whether there is a readable one. The
+// caller checks the start time: the file may be about an earlier process.
+func Read(dir string, pid int) (Record, bool) {
+	var r Record
+	b, err := os.ReadFile(path(dir, pid))
+	if err != nil || json.Unmarshal(b, &r) != nil {
+		return Record{}, false
+	}
+	return r, true
 }
 
 // Remove deletes the record for pid, if there is one. It is how a run that

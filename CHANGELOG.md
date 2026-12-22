@@ -22,6 +22,12 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- `berth run` takes over an engine whose own `berth run` was killed, when it starts the same
+  command. Before, the new run waited on its own engine until it gave up, and llama-swap or
+  another supervisor repeated that without end. (#300)
+- A run that started while berthd was down gets its lease only when the card shows the engine
+  there, or room for it. Before, berthd leased a full card to an engine that held nothing.
+  Reported with a reproduction by @azrael-229. (#300, #384)
 - A whole-card grant waits when unleased work leaves less than 512 MiB free, and the wait
   reason names the squatters, instead of starting an engine that dies on a full card. (#389)
 - A `--fail-closed` drain that cannot prove a slot or job boundary no longer leaves its lease

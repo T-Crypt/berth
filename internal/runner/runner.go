@@ -274,8 +274,18 @@ func Run(o Options) int {
 		o.CLI = execCLI
 	}
 	var cardEnv string
+	var cmd *exec.Cmd
+	left, taken := runs.Record{}, false
 	if conn != nil {
+		if r, ok := leftEngine(o); ok {
+			if c, cn, rw := takeOver(o, r, say); c != nil {
+				raw.Close()
+				cmd, conn, raw, left, taken = c, cn, rw, r, true
+			}
+		}
 		defer raw.Close()
+	}
+	if conn != nil && !taken {
 		granted, ok := acquire(o, conn, say)
 		if !ok {
 			return ExitRefused
@@ -291,14 +301,17 @@ func Run(o Options) int {
 		}
 	}
 
-	cmd := command(o, o.Output)
-	if cardEnv != "" {
-		cmd.Env = append(os.Environ(), cardEnv)
-	}
 	session := comfySession{granted: time.Now()}
-	if err := cmd.Start(); err != nil {
-		say("start %s: %v", o.Argv[0], err)
-		return 127
+	if !taken {
+		cmd = command(o, o.Output)
+		if cardEnv != "" {
+			cmd.Env = append(os.Environ(), cardEnv)
+		}
+		session.granted = time.Now()
+		if err := cmd.Start(); err != nil {
+			say("start %s: %v", o.Argv[0], err)
+			return 127
+		}
 	}
 	afterStart(cmd)
 
@@ -309,12 +322,16 @@ func Run(o Options) int {
 	// (#354). reason is "" while a lease holds.
 	started := time.Now()
 	childStart := procs.System{}.StartTime(cmd.Process.Pid)
+	if taken {
+		started, childStart = left.Started, left.Start
+	}
+	command := commandID(o)
 	self, selfStart := os.Getpid(), procs.System{}.StartTime(os.Getpid())
 	dir := runs.Dir(o.Socket)
 	writeRecord := func(reason string) {
 		_, err := runs.Write(dir, runs.Record{
 			Engine: o.Engine, PID: cmd.Process.Pid, Start: childStart, Started: started,
-			Reason: reason, Wrapper: self, WrapperStart: selfStart, Training: o.Training,
+			Reason: reason, Wrapper: self, WrapperStart: selfStart, Training: o.Training, Command: command,
 		})
 		if err != nil {
 			fmt.Fprintf(o.Stderr, "berth: could not record the run: %v\n", err)
@@ -504,12 +521,19 @@ func Run(o Options) int {
 		}
 	}()
 
-	err = cmd.Wait()
+	if taken {
+		err = waitGone(left)
+	} else {
+		err = cmd.Wait()
+	}
 	afterWait(cmd)
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // exited cleanly; a grandchild still held the output copy
 	}
 	code := exitCode(cmd, err)
+	if taken && line.stopWasAsked() {
+		code = 0 // this run ended it on purpose
+	}
 	if code == 0 || line.stopWasAsked() || stopSignal(code) {
 		_ = line.send(proto.Msg{Op: proto.OpFinished})
 	}
@@ -561,9 +585,11 @@ func listen(conn *proto.Conn, onMsg func(proto.Msg)) error {
 }
 
 // reattach dials berthd every Retry until one leases the running engine the
-// card again, or the engine exits. A daemon that refuses (an older one that
-// does not know reattach, or a PID that is no longer this engine) ends the
-// attempts: the engine stays on record as unprotected until it exits. The
+// card again, or the engine exits. A refusal marked Retry holds only for now
+// (the card does not show a never-leased engine yet), so the run asks again.
+// Any other refusal (an older daemon that does not know reattach, or a PID
+// that is no longer this engine) ends the attempts: the engine stays on
+// record as unprotected until it exits. The
 // line carries what the engine is in the middle of: parked weights, and the
 // one lend still open if the run holds one.
 func reattach(o Options, cmd *exec.Cmd, done <-chan struct{}, cid *containerRef, line *leaseLine) (*proto.Conn, net.Conn, string) {
@@ -571,6 +597,7 @@ func reattach(o Options, cmd *exec.Cmd, done <-chan struct{}, cid *containerRef,
 	pid := cmd.Process.Pid
 	start := procs.System{}.StartTime(pid)
 	parked := line.isParked()
+	said := ""
 	for {
 		select {
 		case <-done:
@@ -591,6 +618,12 @@ func reattach(o Options, cmd *exec.Cmd, done <-chan struct{}, cid *containerRef,
 			raw.Close()
 		case m.Op == proto.OpGranted:
 			return conn, raw, m.Lease
+		case m.Retry:
+			raw.Close()
+			if m.Reason != said {
+				said = m.Reason
+				fmt.Fprintf(o.Stderr, "berth: %s has no lease yet (%s); asking again\n", o.Engine, m.Reason)
+			}
 		default:
 			raw.Close()
 			fmt.Fprintf(o.Stderr, "berth: berthd would not re-attach %s (%s); it stays unprotected\n", o.Engine, m.Reason)
