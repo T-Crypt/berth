@@ -14,6 +14,9 @@ has a matching GitHub release whose body comes from its section below.
 - `container` on a `[[claim]]` matches the container a process runs in, by globs on the id its
   cgroup names: `lxc:101` for a Proxmox LXC container, or a docker, podman or containerd id
   (`"3f2a9c1b0d4e*"` for a short one). Linux only. (#128)
+- `berth doctor` checks the config, berthd, the driver, permissions, systemd, cgroups, ports and engines, and says
+  what to do about each fault. `berth report` writes that result, the status, the events and `berth.toml` to a
+  directory with names, paths and keys hidden. (#383)
 
 ### Changed
 

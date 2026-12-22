@@ -3,7 +3,7 @@
 - **CLI:** one command tree with one output contract. `berth status`, `berth events -f`,
   `berth run`, `berth hold`, `berth stop`, `berth cordon|uncordon`, `berth notify`, `berth claims`, `berth pull`, `berth verify`, `berth models`, `berth gateway`,
   `berth wire llama-swap`, `berth engine check`, `berth contract ENGINE`, `berth fit NAME`, `berth queue`, `berth why ID|ENGINE`, `berth config check`, `berth config show`,
-  `berth export`, `berth key`, `berth skill install|show`, `berth update`, `berth version`,
+  `berth doctor`, `berth report`, `berth export`, `berth key`, `berth skill install|show`, `berth update`, `berth version`,
   and for the node itself `berth daemon`, `berth harbor`, `berth service install|uninstall|status`,
   `berth reclaim`, `berth resume`, `berth prefetch`, `berth storage`, `berth civitai search|versions`
   and the ComfyUI suite under `berth engine install|show|update|rollback|remove`.
@@ -30,6 +30,37 @@
   through and exits 75 when no berth was granted. Every read-only command changes nothing. When berthd
   governs more than one card, `berth status` adds a CARD column and `berth events` names the card on each
   line. `--format json` carries the card on every event.
+- **`berth doctor`** checks a setup and prints one line per check: `config`, `daemon`, `leases`, `driver`,
+  `permissions`, `systemd`, `cgroups`, `gateway`, `harbor`, and one `engine[N]` for each `[[engine]]`. Each check
+  runs whatever the others found, so a stopped berthd does not hide a missing driver.
+
+  | Result | Meaning | Exit code |
+  |---|---|---|
+  | `ok` | the check passed | 0 |
+  | `warn` | it works, and is likely not what you want | 0 |
+  | `skip` | nothing to check: an optional server is off, an engine the gateway starts is down, the check is for another OS | 0 |
+  | `fail` | a fault | 1 |
+  | `unknown` | the check could not run | 2, or 1 when another check failed |
+
+  The codes keep the contract above. A stopped berthd is what `berth doctor` was asked to find, so it is a failed
+  check (1) here and "could not do its job" (2) in `berth status`. Lines with `warn`, `fail` or `unknown` carry a
+  next step.
+
+  The command starts, stops and changes nothing. It sends engines no API key and calls no other machine: an engine
+  with a remote `url` is skipped, and `berth engine check` reads it. It leaves a card in a VM alone.
+
+  `--format json` and `yaml` print `status` (`ok`, `failed` or `incomplete`), `version`, `platform` and `checks`,
+  each with `name`, `status`, `detail` and, where there is one, `next`.
+- **`berth report`** creates a directory for a bug report and prints its path: `doctor.txt`, `status.json`,
+  `events.jsonl` (the last 1000 events, read from the event file when berthd is down) and `berth.toml`. `--out`
+  names the directory, which must not exist yet. It exits 0 when the report is written, whatever the checks found.
+
+  The report is an allow-list. It keeps numbers, switches, durations, loopback addresses, ports, card names and the
+  words of Berth's own messages. Anything else prints as `[hidden]`: keys, the names of the variables and files that
+  hold them, commands, paths, URL user info and queries, other hosts, and model, process and container names. An
+  engine is `engine[N]` in every file, counted from 0 in `berth.toml` order; a name that is not in the file is
+  `other-N`. The files have mode 600 in a directory with mode 700; on Windows they take the folder's permissions.
+  Berth sends the report nowhere. Read it before you post it.
 - **Harbor web UI** (`berth harbor`): a departures board of every lease (the HOT / WARM
   tiers included: WARM marks a parked engine, with its parked RAM and age), a boat ticket
   per lease, the collisions counter, berths with measured memory, stowaways, the event

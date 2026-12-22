@@ -32,13 +32,6 @@ alias when the engine behind a name changes. The OpenAI and Anthropic SDK compat
 in CI, and the "(preview)" label comes off when they pass. Tracked in
 [#382](https://github.com/T-Crypt/berth/issues/382).
 
-### `berth doctor` and `berth report`
-
-`berth doctor` checks the driver, permissions, ports, cgroups, engine reachability and the config,
-then prints one result a person can paste into an issue. `berth report` bundles that result with
-`berth status`, the recent event log and a redacted config. Support gets a useful report on the
-first reply. Tracked in [#383](https://github.com/T-Crypt/berth/issues/383).
-
 ## Next
 
 ### Multi-GPU completion
