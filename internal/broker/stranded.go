@@ -18,9 +18,15 @@ const strandedMax = 5 * time.Second
 // the process that held it is gone from the list. The driver updates the two
 // at different times (#397).
 type strandedMem struct {
-	bytes    uint64    // what the gone processes held
-	baseline uint64    // the card's baseline while they were still listed
-	since    time.Time // when the last of them left the list
+	exits    []strandedExit
+	baseline uint64 // what the total holds beside the list once every exit has settled
+}
+
+// strandedExit is what left the list in one reading. Each has its own limit,
+// so later exits cannot keep an old one from settling.
+type strandedExit struct {
+	bytes uint64
+	at    time.Time
 }
 
 // noteStranded compares a new reading with the last one. b.mu must be held,
@@ -36,15 +42,20 @@ func (b *Broker) noteStranded(next gpu.Snapshot, now time.Time) {
 			gone += p.Used
 		}
 	}
+	s := &b.stranded
 	if gone > 0 {
-		if b.stranded.bytes == 0 {
-			b.stranded.baseline = b.snap.Baseline()
+		if len(s.exits) == 0 {
+			s.baseline = b.snap.Baseline()
 		}
-		b.stranded.bytes += gone
-		b.stranded.since = now
+		s.exits = append(s.exits, strandedExit{gone, now})
 	}
-	if next.Baseline() <= b.stranded.baseline || now.Sub(b.stranded.since) > strandedMax {
-		b.stranded = strandedMem{}
+	for len(s.exits) > 0 && now.Sub(s.exits[0].at) > strandedMax {
+		// Its memory did not come back in time: it is baseline now.
+		s.baseline += min(s.exits[0].bytes, sat(next.Baseline(), s.baseline))
+		s.exits = s.exits[1:]
+	}
+	if next.Baseline() <= s.baseline {
+		s.exits = nil
 	}
 }
 
@@ -52,5 +63,9 @@ func (b *Broker) noteStranded(next gpu.Snapshot, now time.Time) {
 // never free memory: nothing is granted against it. It only stops a drain of
 // a holder for memory that the driver is about to show free.
 func (b *Broker) strandedBytes() uint64 {
-	return min(b.stranded.bytes, sat(b.snap.Baseline(), b.stranded.baseline))
+	var n uint64
+	for _, e := range b.stranded.exits {
+		n += e.bytes
+	}
+	return min(n, sat(b.snap.Baseline(), b.stranded.baseline))
 }

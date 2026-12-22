@@ -95,3 +95,28 @@ func TestStrandedMemoryDoesNotDelayANeededDrain(t *testing.T) {
 	acquire(b, Request{Engine: "big", Priority: Foreground, Needs: 6000 * gpu.MiB})
 	drained(t, chat)
 }
+
+// Small jobs that come and go do not restart the limit for memory that an
+// earlier exit left behind.
+func TestLaterExitsDoNotRestartTheLimit(t *testing.T) {
+	b, c, clock, chat, embed := coResident(t)
+	acquire(b, Request{Engine: "probe", Priority: Foreground, Needs: 500 * gpu.MiB})
+	drained(t, embed)
+	embed.Release()
+	model := gpu.Proc{PID: 11, Used: 8985 * gpu.MiB}
+	c.set(model) // the total keeps the embedder's 965 MiB for good
+	b.Tick(context.Background())
+	for i := range 4 {
+		*clock = clock.Add(time.Second)
+		c.set(model, gpu.Proc{PID: 50 + i, Name: "job", Used: 10 * gpu.MiB})
+		c.used = 9977 * gpu.MiB
+		b.Tick(context.Background())
+		*clock = clock.Add(time.Second)
+		c.set(model)
+		c.used = 9967 * gpu.MiB
+		b.Tick(context.Background())
+	}
+	if !chatDrained(chat) {
+		t.Fatal("8 s later the waiter still waits for memory the driver kept")
+	}
+}
