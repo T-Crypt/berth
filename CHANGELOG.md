@@ -22,6 +22,10 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A small request no longer drains a second engine for memory that the driver is about to free.
+  When a process ends, the card's total can count its memory for about a second longer than the
+  process list does. berthd now treats that memory as on its way back for up to 5 s: it drains
+  nobody for it and grants nothing against it. (#397)
 - A whole-card grant waits when unleased work leaves less than 512 MiB free, and the wait
   reason names the squatters, instead of starting an engine that dies on a full card. (#389)
 - A `--fail-closed` drain that cannot prove a slot or job boundary no longer leaves its lease
