@@ -318,7 +318,7 @@ func hold(ctx context.Context, conn *proto.Conn, req proto.Msg, n *node.Node, fi
 		})
 	}
 	if err != nil {
-		u.send(proto.Msg{Op: proto.OpRefused, Reason: strings.TrimPrefix(err.Error(), broker.ErrRefused.Error()+": ")})
+		u.send(proto.Msg{Op: proto.OpRefused, Reason: strings.TrimPrefix(err.Error(), broker.ErrRefused.Error()+": "), Retry: broker.IsNotYet(err)})
 		return
 	}
 	defer lease.Release()
@@ -433,7 +433,7 @@ func holdAll(ctx context.Context, u *consumer, req proto.Msg, r broker.Request, 
 		})
 	}
 	if err != nil {
-		u.send(proto.Msg{Op: proto.OpRefused, Reason: strings.TrimPrefix(err.Error(), broker.ErrRefused.Error()+": ")})
+		u.send(proto.Msg{Op: proto.OpRefused, Reason: strings.TrimPrefix(err.Error(), broker.ErrRefused.Error()+": "), Retry: broker.IsNotYet(err)})
 		return
 	}
 	defer func() {

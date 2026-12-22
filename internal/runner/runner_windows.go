@@ -14,6 +14,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/T-Crypt/berth/internal/runs"
 )
 
 // stopSignals: Ctrl-C and Ctrl-Break reach berth run as os.Interrupt. Closing
@@ -86,6 +88,20 @@ func kill(cmd *exec.Cmd) {
 		}
 	}
 	_ = cmd.Process.Kill()
+}
+
+// waitGone waits on the handle of a taken-over engine. The start time would
+// not do: Windows answers it for as long as a handle is open, and p is one.
+// A handle also reads the exit status, so it is reported as a child's is.
+func waitGone(p *os.Process, _ runs.Record) error {
+	st, err := p.Wait()
+	if err != nil {
+		return err
+	}
+	if !st.Success() {
+		return &exec.ExitError{ProcessState: st}
+	}
+	return nil
 }
 
 func exitCode(_ *exec.Cmd, err error) int {

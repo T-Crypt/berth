@@ -180,8 +180,8 @@ func TestOrphanSaysWhetherItsBerthRunIsAlive(t *testing.T) {
 		reason  string
 		log     string
 	}{
-		{"exited", map[int]uint64{}, 99, "its berth run (pid 99) has exited, so nothing will re-attach it", "berth_run=exited"},
-		{"pid reused", map[int]uint64{99: 6}, 99, "its berth run (pid 99) has exited, so nothing will re-attach it", "berth_run=exited"},
+		{"exited", map[int]uint64{}, 99, "its berth run (pid 99) has exited; the same berth run command takes it over", "berth_run=exited"},
+		{"pid reused", map[int]uint64{99: 6}, 99, "its berth run (pid 99) has exited; the same berth run command takes it over", "berth_run=exited"},
 		{"alive", map[int]uint64{99: 5}, 99, "its berth run (pid 99) is alive and has not re-attached", "berth_run=alive"},
 		{"older record", map[int]uint64{}, 0, "(pid 100)", "berth_run=\"\""},
 	} {

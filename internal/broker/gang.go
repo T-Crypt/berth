@@ -206,6 +206,13 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 // all or none: a card that refuses hands back the shares already taken.
 func ReattachAll(cards []*Broker, needs []uint64, r Request, pid int, start uint64) ([]*Lease, error) {
 	per := shareRequests(cards, needs, r)
+	// Ask every card first: a run that has to wait on one of them asks again
+	// every 2 s, and must not take and hand back the others each time.
+	for _, b := range cards {
+		if why := b.waitsForCard(per[b], pid, start); why != "" {
+			return nil, fmt.Errorf("%w: %w", ErrRefused, notYet(b.cfg.Card+": "+why))
+		}
+	}
 	id := fmt.Sprintf("%s-%d", r.Engine, cards[0].cfg.IDs.Add(1))
 	out := make([]*Lease, 0, len(cards))
 	for _, b := range cards {

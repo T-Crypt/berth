@@ -32,6 +32,13 @@ func (System) StartTime(pid int) uint64 {
 	return t
 }
 
+// Exited is whether pid has ended and only waits for its parent to read the
+// exit status. Its start time still answers.
+func Exited(pid int) bool {
+	f := stat(pid)
+	return len(f) > 0 && (f[0] == "Z" || f[0] == "X")
+}
+
 // List reads one /proc/<pid>/stat per process on the machine. The broker
 // calls it once per tick to record engine descendants, so a child that
 // escapes its wrapper before any GPU poll is still recorded under the lease.

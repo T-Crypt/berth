@@ -12,7 +12,10 @@ import (
 	"os/exec"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/T-Crypt/berth/internal/procs"
+	"github.com/T-Crypt/berth/internal/runs"
 	"github.com/T-Crypt/berth/internal/sysd"
 )
 
@@ -91,6 +94,20 @@ func signalGroup(cmd *exec.Cmd, s os.Signal) {
 
 func terminate(cmd *exec.Cmd) { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 func kill(cmd *exec.Cmd)      { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+
+// errNotChild is how a taken-over engine ends: only a parent can read an
+// exit status.
+var errNotChild = errors.New("the engine is not a child of this run; its exit status is unknown")
+
+// waitGone returns once the engine that r names has ended. An engine whose
+// new parent never reaps it stays in the process table with its start time,
+// so an exited one counts as gone.
+func waitGone(_ *os.Process, r runs.Record) error {
+	for (procs.System{}).StartTime(r.PID) == r.Start && !procs.Exited(r.PID) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	return errNotChild
+}
 
 func exitCode(cmd *exec.Cmd, err error) int {
 	if err == nil {

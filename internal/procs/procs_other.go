@@ -31,3 +31,6 @@ func ScopeMem(string) (Mem, bool) { return Mem{}, false }
 
 // SetOOMScoreAdj has no OOM score on this platform.
 func SetOOMScoreAdj(int, int) (int, error) { return 0, errors.ErrUnsupported }
+
+// Exited is false here: this platform shows no ended process by its PID.
+func Exited(int) bool { return false }
