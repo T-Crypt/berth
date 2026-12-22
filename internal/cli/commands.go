@@ -598,9 +598,11 @@ session where your GPU apps are.
 
 install [--gateway] [--harbor] [--dry-run] writes the units and starts
 them (systemctl --user enable --now, or a schtasks create). A unit file
-that differs is kept beside it as .bak.
+that differs is kept beside it as .bak. A unit file it writes wins over
+the one a deb, rpm or pacman package put in /usr/lib/systemd/user.
 uninstall stops and removes them; a unit that was never installed is
-reported, not an error.
+reported, not an error. A package's unit is stopped and disabled, and
+its file stays.
 status says for each of the three: installed or not, running or not.
 
 --dry-run prints what would be written and run and changes nothing.
@@ -764,7 +766,9 @@ running .exe is moved aside to .old first, since it cannot be
 overwritten. Berth never restarts anything: the output names what to
 restart. The check is one GET to the GitHub API, cached 24 h; with
 [update] check = false Berth on its own never contacts GitHub, and this
-command is the operator asking. A dev build is refused unless --force.`,
+command is the operator asking. A dev build is refused unless --force.
+A binary that a deb, rpm or pacman package installed is never replaced:
+the output names the package and the file to install.`,
 		Run: runUpdate,
 	},
 	{

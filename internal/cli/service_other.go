@@ -17,6 +17,8 @@ const unsupportedService = "berth service manages services on Linux (systemd use
 
 func liveUnitDir() (string, error) { return os.TempDir(), nil }
 
+const vendorUnitDir = "" // no package ships units here
+
 func serviceInstall(ctx context.Context, ops serviceOps, units []Unit, dryRun bool) (*serviceDoc, *Error) {
 	return nil, Systemf(unsupportedService)
 }
