@@ -4,6 +4,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,7 +20,9 @@ func (e Engine) APIKey() (string, error) {
 	if e.APIKeyEnv != "" {
 		key := os.Getenv(e.APIKeyEnv)
 		if len(strings.Fields(key)) != 1 || strings.TrimSpace(key) != key {
-			return "", fmt.Errorf("credential environment variable %s must contain one nonempty token", e.APIKeyEnv)
+			// Never echo the name: a key pasted into api_key_env by mistake
+			// is that name, and this error goes to the logs.
+			return "", errors.New("the environment variable that api_key_env names must contain one nonempty token")
 		}
 		return key, nil
 	}

@@ -240,10 +240,11 @@ func TestUnresolvableKeySendsNoneAndWarnsOnce(t *testing.T) {
 			continue
 		}
 		warns++
-		if !strings.Contains(l, `engine=ollama`) || !strings.Contains(l, env) {
+		if !strings.Contains(l, `engine=ollama`) || !strings.Contains(l, "api_key_env") {
 			t.Fatalf("the WARN line does not name the engine and the cause: %s", l)
 		}
-		if strings.Contains(l, testKey) {
+		// The configured name is a key when someone pasted one there.
+		if strings.Contains(l, testKey) || strings.Contains(l, env) {
 			t.Fatalf("the WARN line carries a key: %s", l)
 		}
 	}

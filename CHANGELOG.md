@@ -32,6 +32,8 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A log line or error about a missing engine key no longer repeats the value of `api_key_env`, so
+  a key pasted there by mistake stays out of the logs. The line names the engine and the setting.
 - A small request no longer drains a second engine for memory that the driver is about to free.
   When a process ends, the card's total can count its memory for about a second longer than the
   process list does. berthd now treats that memory as on its way back for up to 5 s: it drains
