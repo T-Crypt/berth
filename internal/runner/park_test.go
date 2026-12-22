@@ -78,7 +78,9 @@ func parkDaemonAt(t *testing.T, sock string, card gpu.Probe, avail uint64) (*bro
 	log := slog.New(slog.NewTextHandler(os.Stderr, h))
 	b := broker.New(broker.Config{Poll: 20 * time.Millisecond, DefaultWait: 5 * time.Second,
 		JuggleWindow: -1, ParkFloor: 1 << 30, ParkResidualMax: 2 << 30,
-		MemAvailable: func() uint64 { return avail }, Log: log}, card, procs.System{})
+		MemAvailable: func() uint64 { return avail },
+		// The host's own pressure evicts a park, so a busy machine would fail these tests.
+		MemPressure: func() float64 { return 0 }, Log: log}, card, procs.System{})
 	ln, err := server.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
