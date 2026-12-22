@@ -1071,6 +1071,7 @@ func (b *Broker) Tick(ctx context.Context) {
 				b.foldRAMPeak(l)
 				b.emit(proto.Event{Kind: proto.EvFreed, Lease: key, Engine: l.engine, Bytes: l.peak})
 				b.lendFreed(l) // a holder lending to this lease takes its memory back now
+				b.noteUnlisted(l, now)
 				delete(b.leases, key)
 			} else if l.state == releasing && now.Sub(l.released) > b.cfg.ReleaseGrace {
 				// Never grant on process exit alone: the lease keeps blocking

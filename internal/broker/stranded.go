@@ -59,6 +59,25 @@ func (b *Broker) noteStranded(next gpu.Snapshot, now time.Time) {
 	}
 }
 
+// noteUnlisted adds the memory of a lease that frees although the list never
+// showed all of it: an engine that ends soon after its load is in the card's
+// total before it is in the list. Its baseline is the one from its grant.
+// b.mu must be held, and b.snap must be the reading that frees l.
+func (b *Broker) noteUnlisted(l *lease, now time.Time) {
+	unseen := sat(l.needs, l.peak)
+	if l.needs == 0 && l.peak == 0 {
+		unseen = b.snap.Total
+	}
+	if unseen == 0 || b.snap.Baseline() <= l.releaseBaseline {
+		return
+	}
+	s := &b.stranded
+	if len(s.exits) == 0 || l.releaseBaseline < s.baseline {
+		s.baseline = l.releaseBaseline
+	}
+	s.exits = append(s.exits, strandedExit{unseen, now})
+}
+
 // strandedBytes is how much of the baseline is memory on its way back. It is
 // never free memory: nothing is granted against it. It only stops a drain of
 // a holder for memory that the driver is about to show free.

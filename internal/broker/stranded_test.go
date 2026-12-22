@@ -120,3 +120,30 @@ func TestLaterExitsDoNotRestartTheLimit(t *testing.T) {
 		t.Fatal("8 s later the waiter still waits for memory the driver kept")
 	}
 }
+
+// An engine that ends soon after its load is in the card's total but was
+// never in the driver's list. Seen on an RTX 4090 with a 2 s poll.
+func TestMemoryTheListNeverShowedDrainsNobody(t *testing.T) {
+	b, c, clock, chat, embed := coResident(t)
+	embed.Release()
+	model := gpu.Proc{PID: 11, Used: 8985 * gpu.MiB}
+	c.set(model)
+	c.used = 9002 * gpu.MiB
+	b.Tick(context.Background())
+
+	late := must(t, acquire(b, Request{Engine: "embed", Priority: Interactive, Needs: 1100 * gpu.MiB}))
+	late.Attach(12)
+	c.used = 9967 * gpu.MiB // loaded, and the list does not show it yet
+	probe := acquire(b, Request{Engine: "probe", Priority: Foreground, Needs: 500 * gpu.MiB})
+	drained(t, late)
+	late.Release()
+	*clock = clock.Add(2 * time.Second)
+	b.Tick(context.Background())
+	pending(t, probe)
+	if chatDrained(chat) {
+		t.Fatal("drained the chat model for memory the driver was about to free")
+	}
+	c.used = 9002 * gpu.MiB
+	b.Tick(context.Background())
+	must(t, probe)
+}
