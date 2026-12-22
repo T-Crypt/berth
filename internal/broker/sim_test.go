@@ -188,6 +188,10 @@ type simDriver struct {
 	log    []string
 }
 
+// simPatience is how long the driver waits for a goroutine to be scheduled.
+// It is wall time: a count of Gosched calls runs out on a busy machine.
+const simPatience = 30 * time.Second
+
 func newSimDriver(t *testing.T, label string, rng *rand.Rand) *simDriver {
 	clk := &simClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	card := &simCard{total: simTotal, baseline: simBaseline, clk: clk}
@@ -267,7 +271,7 @@ func (s *simDriver) teardown() {
 		select {
 		case <-r.ch:
 		default:
-			for i := 0; i < 200000; i++ {
+			for end := time.Now().Add(simPatience); time.Now().Before(end); {
 				select {
 				case <-r.ch:
 				default:
@@ -334,7 +338,7 @@ func (s *simDriver) acquire(n int) {
 // enqueues and schedules under one lock, so once the request is visible its
 // queue state is final for this step.
 func (s *simDriver) waitVisible(r *simReq) {
-	for i := 0; i < 200000; i++ {
+	for end := time.Now().Add(simPatience); time.Now().Before(end); {
 		select {
 		case res := <-r.ch:
 			s.removePending(r)
@@ -351,7 +355,7 @@ func (s *simDriver) waitVisible(r *simReq) {
 }
 
 func (s *simDriver) waitResult(r *simReq) simResult {
-	for i := 0; i < 200000; i++ {
+	for end := time.Now().Add(simPatience); time.Now().Before(end); {
 		select {
 		case res := <-r.ch:
 			return res
