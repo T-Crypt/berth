@@ -247,3 +247,13 @@ A batch waiter that waits too long ranks as interactive, and a drain for a highe
 stops at a two-minute ceiling. The release also stops a drain from writing a KV snapshot before a
 park, and fixes a stop signal that could leave an engine running without its wrapper. It was
 tagged first as `v0.7.0-rc.1`.
+
+## Shipped: v0.8.0, packages and restarts (2026-12-23)
+
+v0.8.0 publishes deb, rpm and Arch packages and a container image beside the static binaries,
+adds `berth doctor` and `berth report`, and gives each gateway response a request ID. A
+`berth run` that is killed and started again takes over the engine it left, across a berthd
+restart too. A run that starts while berthd is down gets its lease only when the card shows
+room for it. A small request no longer drains a second engine for memory the driver is about
+to free, and a `[[claim]]` can match a container. Berth is now labelled beta. It was tagged
+first as `v0.8.0-rc.1`.
