@@ -6,6 +6,8 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+## [v0.8.0] - 2026-12-23
+
 ### Added
 
 - `[daemon] reattach_window` in `berth.toml` sets how long a starting daemon holds new
