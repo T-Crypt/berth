@@ -6,6 +6,10 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- The llama.cpp reader tracks loaded models, slots and counters in router mode. (#409)
+
 ## [v0.8.0] - 2026-12-23
 
 ### Added
