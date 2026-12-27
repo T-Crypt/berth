@@ -86,7 +86,11 @@ func (s *Store) Book(b proto.Booking, days int, earliest bool, now time.Time) ([
 	var made []proto.Booking
 	for d := range days {
 		c := b
-		c.Start, c.End = b.Start.AddDate(0, 0, d), b.End.AddDate(0, 0, d)
+		// Even AddDate(0, 0, 0) can pick the other occurrence of a
+		// repeated hour when the clocks go back. Shift only the repeats.
+		if d > 0 {
+			c.Start, c.End = b.Start.AddDate(0, 0, d), b.End.AddDate(0, 0, d)
+		}
 		if earliest {
 			c = firstFree(c, all)
 		}

@@ -139,6 +139,28 @@ func TestBookingsReadTheNodesClock(t *testing.T) {
 	}
 }
 
+// Both runs start at 01:15 on the node, one before the clocks go back
+// and one after. The UTC times from the browser distinguish the two.
+func TestBookDistinguishesRepeatedHour(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2026, 11, 1, 5, 15, 0, 0, time.UTC)
+	now := first.Add(-time.Hour).In(loc)
+	s, _ := open(t)
+	for _, start := range []time.Time{first, first.Add(time.Hour)} {
+		b := run("train", start, start.Add(30*time.Minute))
+		made, err := s.Book(b, 1, false, now)
+		if err != nil {
+			t.Fatalf("book %v: %v", start, err)
+		}
+		if !made[0].Start.Equal(b.Start) || !made[0].End.Equal(b.End) {
+			t.Errorf("booked %v to %v, want %v to %v", made[0].Start, made[0].End, b.Start, b.End)
+		}
+	}
+}
+
 func TestCheckRefusesBadBookings(t *testing.T) {
 	for _, tc := range []struct {
 		b    proto.Booking

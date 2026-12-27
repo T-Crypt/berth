@@ -11,6 +11,11 @@ has a matching GitHub release whose body comes from its section below.
 - The llama.cpp reader tracks loaded models, slots and counters in router mode. (#409)
 - Engine `aliases` let clients keep a stable model name when the gateway changes backends. (#382)
 
+### Fixed
+
+- GPU bookings keep the requested start and end times when the clocks go back, so two runs
+  in different occurrences of the same hour no longer clash.
+
 ## [v0.8.0] - 2026-12-23
 
 ### Added
