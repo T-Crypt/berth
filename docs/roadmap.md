@@ -18,10 +18,9 @@ An adapter ships when a tester can run it. The core never grows a special case f
 ### Gateway out of preview
 
 v0.7.0 shipped the Anthropic routes, the context guard, queue position headers and clear start
-failures. Request IDs and documented timeouts followed. The gateway still needs a stable model
-alias for when the engine behind a name changes, and OpenAI and Anthropic SDK compatibility tests
-in CI. The "(preview)" label comes off when those pass. Tracked in
-[#382](https://github.com/T-Crypt/berth/issues/382).
+failures. Request IDs and documented timeouts followed, and v0.8.1 added stable model aliases.
+OpenAI and Anthropic SDK compatibility tests in CI remain. The "(preview)" label comes off
+when those pass. Tracked in [#382](https://github.com/T-Crypt/berth/issues/382).
 
 ## Next
 
@@ -257,3 +256,11 @@ restart too. A run that starts while berthd is down gets its lease only when the
 room for it. A small request no longer drains a second engine for memory the driver is about
 to free, and a `[[claim]]` can match a container. Berth is now labelled beta. It was tagged
 first as `v0.8.0-rc.1`.
+
+## Shipped: v0.8.1, router mode and model aliases (2026-12-27)
+
+v0.8.1 adds llama.cpp router mode, gateway model aliases and a booking fix for clocks that go
+back. In router mode the reader follows `/v1/models`, polls only loaded models with autoload
+disabled, and keeps an empty router online. Engine `aliases` give a client one model name while
+the gateway changes backends. A GPU booking keeps its start and end instants across the
+repeated hour.
