@@ -55,10 +55,11 @@ type Engine struct {
 	// Gateway: how `berth gateway` starts this engine when a request names a
 	// model it serves and it is not running. Start is the engine's command;
 	// it runs under a lease exactly as `berth run` would.
-	Start    []string `toml:"start,omitempty" json:"start,omitempty" yaml:"start,omitempty"`
-	Serves   []string `toml:"serves,omitempty" json:"serves,omitempty" yaml:"serves,omitempty"`          // model names this engine answers for
-	Priority string   `toml:"priority,omitempty" json:"priority,omitempty" yaml:"priority,omitempty"`    // batch, interactive (default) or foreground
-	NeedsMiB MiBs     `toml:"needs_mib,omitempty" json:"needs_mib,omitempty" yaml:"needs_mib,omitempty"` // per card, in gpu order; none = the whole card
+	Start    []string          `toml:"start,omitempty" json:"start,omitempty" yaml:"start,omitempty"`
+	Aliases  map[string]string `toml:"aliases,omitempty" json:"aliases,omitempty" yaml:"aliases,omitempty"`       // client name -> model in serves
+	Serves   []string          `toml:"serves,omitempty" json:"serves,omitempty" yaml:"serves,omitempty"`          // model names this engine answers for
+	Priority string            `toml:"priority,omitempty" json:"priority,omitempty" yaml:"priority,omitempty"`    // batch, interactive (default) or foreground
+	NeedsMiB MiBs              `toml:"needs_mib,omitempty" json:"needs_mib,omitempty" yaml:"needs_mib,omitempty"` // per card, in gpu order; none = the whole card
 	// LearnSize: with no needs_mib, the lease takes the most this engine has
 	// been measured holding plus a load headroom, so engines that fit
 	// together share the card. Until a run is measured, the whole card.
@@ -734,7 +735,14 @@ func (c *Config) Validate() error {
 		if e.Type == "custom" && len(e.Map) == 0 && e.Health == "" && e.Models == "" && e.Metrics == "" && e.Slots == "" {
 			errs = append(errs, fmt.Errorf("%s: a custom engine needs at least one of health, models, metrics, slots or [engine.map]", where))
 		}
-		for _, m := range e.Serves {
+		names := slices.Clone(e.Serves)
+		for alias, model := range e.Aliases {
+			if strings.TrimSpace(alias) == "" || strings.TrimSpace(model) == "" || !slices.Contains(e.Serves, model) {
+				errs = append(errs, fmt.Errorf("%s: aliases needs a non-empty name and a model in serves, got %q -> %q", where, alias, model))
+			}
+			names = append(names, alias)
+		}
+		for _, m := range names {
 			// One model on several cards is one engine per card, which a
 			// per-card gateway URL picks between. Two on one card, or one
 			// that names no card, leave the gateway nothing to pick by.
