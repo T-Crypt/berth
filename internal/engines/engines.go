@@ -16,6 +16,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -323,6 +324,18 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) proto.Engine {
 	switch e.Type {
 	case "llamacpp", "ninfer":
 		out.Metrics, err = w.metrics(ctx, base+"/metrics", llamacpp)
+		// A router rejects unscoped metrics. Confirm its role before
+		// treating the model list as the liveness endpoint instead.
+		var status *httpStatusError
+		if e.Type == "llamacpp" && errors.As(err, &status) && status.code == http.StatusBadRequest {
+			var props struct {
+				Role string `json:"role"`
+			}
+			if b, readErr := w.get(ctx, base+"/props"); readErr == nil && json.Unmarshal(b, &props) == nil && props.Role == "router" {
+				err = w.llamaRouter(ctx, base, &out)
+				break
+			}
+		}
 		// Best-effort, and only when the metrics read that alone decides
 		// up/down succeeded: the context window and the live KV slot pool.
 		// A build without /props, or that 501s on /slots (KoboldCpp), stays
@@ -636,28 +649,7 @@ func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine)
 			continue
 		}
 		px := strings.TrimRight(m.Proxy, "/")
-		mm, err := w.metrics(ctx, px+"/metrics", llamacpp)
-		if err == nil {
-			// an upstream without /metrics still counts as loaded
-			out.Metrics = out.Metrics.Add(mm)
-			out.MetricsReported = true
-		}
-		modelReported := err == nil && mm.InFlightReported
-		// Best-effort per model: the proxy's context window and its live KV
-		// slots, tagged with the model they sit on. A 404/501 on either
-		// leaves the engine up with what it has.
-		if b, perr := w.get(ctx, px+"/props"); perr == nil {
-			var p struct {
-				NCtx int `json:"n_ctx"`
-			}
-			if json.Unmarshal(b, &p) == nil {
-				out.Models[len(out.Models)-1].Window = p.NCtx
-			}
-		}
-		if ss, serr := w.slots(ctx, px+"/slots", m.Model, ""); serr == nil {
-			out.Slots = append(out.Slots, ss...)
-			modelReported = true
-		}
+		modelReported := w.llamaChild(ctx, px, "", out, &out.Models[len(out.Models)-1])
 		reported = reported && modelReported
 	}
 	out.Metrics.InFlightReported = reported
@@ -667,6 +659,71 @@ func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine)
 		}
 	}
 	return nil
+}
+
+// llamaRouter reads only loaded children. autoload=false keeps a poll
+// from loading a model that went away after the list was read.
+func (w *Watcher) llamaRouter(ctx context.Context, base string, out *proto.Engine) error {
+	b, err := w.get(ctx, base+"/v1/models")
+	if err != nil {
+		return err
+	}
+	var list struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status struct {
+				Value string `json:"value"`
+			} `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(b, &list); err != nil {
+		return fmt.Errorf("/v1/models: %w", err)
+	}
+	if list.Data == nil {
+		return errors.New("/v1/models: missing data array")
+	}
+	reported := true
+	for _, m := range list.Data {
+		if m.Status.Value != "loaded" || m.ID == "" {
+			continue
+		}
+		model := proto.Model{Name: m.ID, State: "loaded"}
+		if !w.llamaChild(ctx, base, "?autoload=false&model="+url.QueryEscape(m.ID), out, &model) {
+			reported = false
+		}
+		out.Models = append(out.Models, model)
+		out.Window = max(out.Window, model.Window)
+	}
+	out.Metrics.InFlightReported = reported
+	return nil
+}
+
+// llamaChild reads one model behind llama-swap or llama.cpp's
+// router. It reports whether this child accounts for in-flight requests.
+func (w *Watcher) llamaChild(ctx context.Context, base, query string, out *proto.Engine, model *proto.Model) bool {
+	mm, err := w.metrics(ctx, base+"/metrics"+query, llamacpp)
+	if err == nil {
+		// an upstream without /metrics still counts as loaded
+		out.Metrics = out.Metrics.Add(mm)
+		out.MetricsReported = true
+	}
+	modelReported := err == nil && mm.InFlightReported
+	// Best-effort per model: the proxy's context window and its live KV
+	// slots, tagged with the model they sit on. A 404/501 on either
+	// leaves the engine up with what it has.
+	if b, perr := w.get(ctx, base+"/props"+query); perr == nil {
+		var p struct {
+			NCtx int `json:"n_ctx"`
+		}
+		if json.Unmarshal(b, &p) == nil {
+			model.Window = p.NCtx
+		}
+	}
+	if ss, serr := w.slots(ctx, base+"/slots"+query, model.Name, ""); serr == nil {
+		out.Slots = append(out.Slots, ss...)
+		modelReported = true
+	}
+	return modelReported
 }
 
 // SlotBusy reports whether one /slots entry is processing a request.

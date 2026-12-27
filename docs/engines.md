@@ -33,6 +33,14 @@ A Strata entry needs `type = "strata"`. The `llamacpp` reader names no model, so
 token ledger or the leaderboard. With `type = "strata"` each request lands under the model `/health` names, and two
 Strata engines serving two quants get two rows on whatever port they run.
 
+For llama.cpp router mode, keep `type = "llamacpp"` and set `url` to the
+router's base URL. When unscoped metrics return 400 and `/props` reports
+`role: router`, Berth reads `/v1/models` for liveness. An empty list is an
+online router. Only loaded models are polled, with autoload disabled.
+Counters are summed, slots carry the model ID, and the engine window is
+the largest reported by a loaded model. A child disappearing between
+polls does not mark the router down.
+
 llama.cpp adds a request's tokens to its counters only when the request ends. While a
 request runs, an engine card shows the decode and prefill rates its last finished request
 measured, and 0 once the engine is idle.

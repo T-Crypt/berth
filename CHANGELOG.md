@@ -6,6 +6,10 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- The llama.cpp reader tracks loaded models, slots and counters in router mode. (#409)
+
 ### Fixed
 
 - GPU bookings keep the requested start and end times when the clocks go back, so two runs
