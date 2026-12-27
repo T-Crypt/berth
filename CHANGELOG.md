@@ -6,16 +6,29 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The gateway test for queue position no longer races the lease timeout.
+
+## [v0.8.1] - 2026-12-27
+
 ### Added
 
-- The llama.cpp reader tracks loaded models, slots and counters in router mode. (#409)
-- Engine `aliases` let clients keep a stable model name when the gateway changes backends. (#382)
+- The llama.cpp reader handles router mode with `type = "llamacpp"`. When unscoped `/metrics`
+  answers 400 and `/props` reports `role: router`, Berth reads `/v1/models` for liveness and
+  polls each loaded model with autoload disabled. It sums child counters, tags slots with the
+  model ID, sets the engine window to the largest window among loaded models, and keeps an
+  empty router online. (#409)
+- Engine `aliases = { assistant = "router-strata" }` gives a client a stable model name when
+  the gateway changes backends. Both names appear in `GET /v1/models`, and the gateway accepts
+  the alias for waits and inference. It sends the selected engine the target model name in
+  place of the alias. An alias must name a model in the same entry's `serves` and cannot point
+  to another alias. (#382)
 
 ### Fixed
 
-- GPU bookings keep the requested start and end times when the clocks go back, so two runs
-  in different occurrences of the same hour no longer clash.
-- The gateway test for queue position no longer races the lease timeout.
+- A GPU booking keeps its requested start and end instants when the clocks go back, so two
+  runs in the two occurrences of the repeated hour no longer clash. (#410)
 
 ## [v0.8.0] - 2026-12-23
 
