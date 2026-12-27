@@ -1092,3 +1092,36 @@ func TestQueuedStartHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestModelAlias(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"native"}]}`)
+			return
+		}
+		_, _ = io.Copy(w, r.Body)
+	}))
+	defer engine.Close()
+	sock, _ := twoCards(t)
+	g := &Gateway{Socket: sock, Key: testKey, Engines: []config.Engine{
+		{Name: "local", URL: engine.URL, GPU: "gpu0", Serves: []string{"native"}, Aliases: map[string]string{"stable": "native"}},
+	}}
+	gw := httptest.NewServer(g.Handler())
+	defer gw.Close()
+	for _, tc := range []struct{ method, path, body, want string }{
+		{"GET", "/v1/models", "", `"stable"`},
+		{"GET", "/v1/berth/wait?model=stable", "", `"ready":true`},
+		{"POST", "/v1/chat/completions", `{"model":"stable","metadata":{"model":"stable"},"seed":9007199254740993}`, `{"metadata":{"model":"stable"},"model":"native","seed":9007199254740993}`},
+		{"POST", "/cards/gpu0/v1/messages", `{"model":"stable","stream":true}`, `"model":"native"`},
+	} {
+		resp := call(t, tc.method, gw.URL+tc.path, tc.body)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(string(body), tc.want) {
+			t.Errorf("%s: %d %s", tc.path, resp.StatusCode, body)
+		}
+	}
+	if _, ok := g.resolve(t.Context(), "stable", "gpu1"); ok {
+		t.Error("alias escaped card selection")
+	}
+}

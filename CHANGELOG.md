@@ -6,6 +6,10 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Added
+
+- Engine `aliases` let clients keep a stable model name when the gateway changes backends. (#382)
+
 ## [v0.8.0] - 2026-12-23
 
 ### Added
