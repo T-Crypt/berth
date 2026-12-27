@@ -15,6 +15,7 @@ has a matching GitHub release whose body comes from its section below.
 
 - GPU bookings keep the requested start and end times when the clocks go back, so two runs
   in different occurrences of the same hour no longer clash.
+- The gateway test for queue position no longer races the lease timeout.
 
 ## [v0.8.0] - 2026-12-23
 

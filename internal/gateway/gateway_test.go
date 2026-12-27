@@ -1040,18 +1040,33 @@ func TestComfyPromptResolves(t *testing.T) {
 
 // A start that times out while its lease still waits for the card tells the
 // client where it stands: its place in line, and a Retry-After of at least
-// 30 s. Here a pinned hold keeps the card, so the gateway's run waits.
+// 30 s.
 func TestNotReadyCarriesTheQueue(t *testing.T) {
 	sock, b := daemon(t)
 	hold, err := b.Acquire(context.Background(), broker.Request{Engine: "game", Priority: broker.Hold, Pinned: true, Wait: time.Second}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hold.Release()
+
+	// Join a start that waits until the hold is released. With the same
+	// deadline for the run and the request, the broker can drop the lease
+	// before the gateway looks up its position.
+	e := config.Engine{Name: "e", URL: "http://" + freeAddr(t), Start: []string{"true"}, Serves: []string{"m"}}
+	s := &started{exited: make(chan struct{}), stderr: &lockedBuf{}, output: &tailBuf{}}
 	g := &Gateway{Socket: sock, Key: testKey, Ready: 500 * time.Millisecond, Log: slogDiscard(),
-		Engines: []config.Engine{{Name: "e", URL: "http://" + freeAddr(t), Start: []string{os.Args[0]}, Serves: []string{"m"}}}}
+		Engines: []config.Engine{e}, running: map[string]*started{e.Name: s}}
 	gw := httptest.NewServer(g.Handler())
 	defer gw.Close()
+	go g.run(&e, s, -time.Second, false, g.log())
+	defer func() {
+		hold.Release()
+		select {
+		case <-s.exited:
+		case <-time.After(5 * time.Second):
+			t.Error("the queued run did not exit after the hold was released")
+		}
+	}()
+	eventually(t, "the start is in line", inLine(b, 1))
 
 	resp := call(t, "POST", gw.URL+"/v1/chat/completions", `{"model":"m"}`)
 	body, _ := io.ReadAll(resp.Body)
