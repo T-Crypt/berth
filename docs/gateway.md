@@ -66,11 +66,26 @@ never has the secret written into its config:
 
 Claude Code talks to the same port without translation: it sends the key in `x-api-key`, and the
 gateway passes `/v1/messages`, `/v1/messages/count_tokens` and `/v1/responses` to the engine
-unchanged.
+with the same request format.
 
 ```sh
 ANTHROPIC_BASE_URL=http://127.0.0.1:9799 ANTHROPIC_API_KEY=$(berth key) claude
 ```
+
+To keep the client on one name when you change engines, add an alias to the
+`[[engine]]` above:
+
+```toml
+aliases = { assistant = "router-strata" }
+```
+
+Run `berth config check` and restart the gateway. Both `assistant` and
+`router-strata` appear in `GET /v1/models`. Send `"model":"assistant"` or
+wait on `GET /v1/berth/wait?model=assistant`. The gateway sends the engine
+its own model name and passes responses (including streams) through as is.
+To switch, move the alias to the new engine and point it at a name in that
+engine's `serves`. Aliases follow the same per-card uniqueness rule as
+`serves` and cannot point to another alias.
 
 For each request the gateway:
 

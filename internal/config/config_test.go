@@ -1156,3 +1156,27 @@ func TestOneModelOnTwoCards(t *testing.T) {
 		}
 	}
 }
+
+func TestModelAliases(t *testing.T) {
+	const base = `
+[[engine]]
+name = "a"
+type = "llamacpp"
+url = "http://localhost:8080"
+serves = ["native"]
+aliases = { stable = "native" }
+[[engine]]
+name = "b"
+type = "llamacpp"
+url = "http://localhost:8081"
+serves = ["other"]
+`
+	if _, err := Load(write(t, base)); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{`stable = "other"`, `native = "other"`, `" " = "other"`, `bad = "stable"`, `bad = "native"`} {
+		if _, err := Load(write(t, base+"aliases = { "+entry+" }")); err == nil {
+			t.Errorf("accepted %s", entry)
+		}
+	}
+}

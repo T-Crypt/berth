@@ -482,13 +482,20 @@ func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool
 	for _, e := range g.live() {
 		// A parked engine answers its list with the weights in RAM; the
 		// resume, not the list, says when it may be proxied.
-		if e.Up && g.engineOn(st, e.Name, card) && !fit.Parked(st, e.Name) && !fit.Leaving(st, e.Name) && slices.Contains(g.listed(ctx, e.URL), model) {
-			return target{url: e.URL, live: true}, true
+		if e.Up && g.engineOn(st, e.Name, card) && !fit.Parked(st, e.Name) && !fit.Leaving(st, e.Name) {
+			t := target{url: e.URL, live: true}
+			name := model
+			if entry := g.engineEntry(t); entry != nil && entry.Aliases[model] != "" {
+				name = entry.Aliases[model]
+			}
+			if slices.Contains(g.listed(ctx, e.URL), name) {
+				return t, true
+			}
 		}
 	}
 	var serving []*config.Engine
 	for i := range g.Engines {
-		if e := &g.Engines[i]; g.engineOn(st, e.Name, card) && slices.Contains(e.Serves, model) {
+		if e := &g.Engines[i]; g.engineOn(st, e.Name, card) && (slices.Contains(e.Serves, model) || e.Aliases[model] != "") {
 			serving = append(serving, e)
 		}
 	}
@@ -524,6 +531,9 @@ func (g *Gateway) catalog(ctx context.Context, card string) []string {
 	for _, e := range g.Engines {
 		if !g.engineOn(st, e.Name, card) {
 			continue
+		}
+		for alias := range e.Aliases {
+			seen[alias] = true
 		}
 		for _, m := range e.Serves {
 			seen[m] = true
@@ -976,6 +986,12 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		notServed(w, req.Model, r.PathValue("card"), anthropic)
 		return
 	}
+	// Resolve first: the same client name may map to different models on different cards.
+	entry := g.engineEntry(t)
+	if entry != nil && entry.Aliases[req.Model] != "" {
+		req.Model = entry.Aliases[req.Model]
+		body = rewriteModel(body, req.Model)
+	}
 	if !g.preflight(r.Context(), w, t, req.Model, body, g.live()) {
 		return
 	}
@@ -1010,7 +1026,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		base, body = g.tookFallback(r.Context(), w, preamble, t.engine, fb, waited, body)
 		g.engineAuth(fb, r)
 	} else {
-		g.engineAuth(g.engineEntry(t), r)
+		g.engineAuth(entry, r)
 	}
 	u, err := url.Parse(base)
 	if err != nil {
