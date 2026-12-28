@@ -6,6 +6,10 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- The gateway test for queue position no longer races the lease timeout.
+
 ## [v0.8.1] - 2026-12-27
 
 ### Added
