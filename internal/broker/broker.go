@@ -1318,7 +1318,7 @@ func (b *Broker) schedule(now time.Time) {
 		b.notifyWait(b.queue, why)
 		return
 	}
-	b.sortQueue()
+	b.sortQueueAt(now)
 	// A waiter outside its window waits on its hours, not on the card, so it
 	// steps out of line until they open and holds up nobody behind it.
 	var later []*lease
@@ -1519,7 +1519,10 @@ func (b *Broker) grant(w *lease, now time.Time) {
 // latest bump (berth queue bump), then by arrival on the node. b.mu must be
 // held.
 func (b *Broker) sortQueue() {
-	now := b.now()
+	b.sortQueueAt(b.now())
+}
+
+func (b *Broker) sortQueueAt(now time.Time) {
 	sort.SliceStable(b.queue, func(i, j int) bool {
 		if ri, rj := b.inRun(b.queue[i], now), b.inRun(b.queue[j], now); ri != rj {
 			return ri

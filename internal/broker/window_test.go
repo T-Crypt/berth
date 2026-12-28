@@ -74,6 +74,28 @@ func TestWindowWaiterHoldsUpNobody(t *testing.T) {
 	pending(t, nightly.ch)
 }
 
+// A night job waiting on just one card must not hold up a lease on both.
+func TestWindowWaiterDoesNotBlockSeveralCards(t *testing.T) {
+	bs := node(t, "gpu0", "gpu1")
+	clk := newMinClock(at1948)
+	for _, b := range bs {
+		b.nowFn = clk.now
+	}
+	nightly := acquireW(bs[1], Request{Engine: "nightly", Priority: Foreground, Window: night})
+	firstReason(t, nightly)
+
+	ls, err := AcquireAll(t.Context(), bs, nil, Request{Engine: "maya", Priority: Batch, Wait: 2 * time.Second}, nil)
+	if err != nil {
+		t.Fatalf("two free cards while nightly waits for its window: %v", err)
+	}
+	releasePair(t, ls)
+	tickAll(bs)
+	pending(t, nightly.ch)
+	clk.set(at2330)
+	tickAll(bs)
+	must(t, nightly.ch)
+}
+
 // A window close drains its holder at the boundary, as any drain does, and
 // asks once. A lease with no window is untouched at the same instant.
 func TestWindowCloseDrainsItsHolder(t *testing.T) {

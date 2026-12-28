@@ -59,6 +59,16 @@ func holds(b *Broker, engine string) bool {
 	return false
 }
 
+func releasePair(t *testing.T, ls []*Lease) {
+	t.Helper()
+	if len(ls) != 2 || ls[0].ID() != ls[1].ID() {
+		t.Fatalf("got %v, want one lease on both cards", ls)
+	}
+	for _, l := range ls {
+		l.Release()
+	}
+}
+
 // A lease on two cards is granted on both at once or on neither. While gpu1
 // is held, maya holds nothing on gpu0, and gets both cards once gpu1 frees.
 func TestSeveralCardsGrantTogether(t *testing.T) {
@@ -257,4 +267,34 @@ func TestSeveralCardsEachTakeTheirOwnSize(t *testing.T) {
 	if !holds(bs[1], "llama-70b") {
 		t.Fatal("comfyui's grant on gpu1 drained the split model")
 	}
+}
+
+// A share can be ready on gpu0 while gpu1 still waits. When gpu1 finally
+// fits, gpu0 may have an older batch job whose window just opened. Its
+// priority must be current even if gpu0 has not ticked again.
+func TestSeveralCardsRecheckWaitersAtGrant(t *testing.T) {
+	bs := node(t, "gpu0", "gpu1")
+	clk := newMinClock(at1948)
+	for _, b := range bs {
+		b.nowFn = clk.now
+	}
+	nightly := acquireW(bs[0], Request{Engine: "nightly", Priority: Batch, Window: night})
+	firstReason(t, nightly)
+
+	g := &gang{kick: make(chan struct{}, 1)}
+	arrival := bs[0].order()
+	for _, b := range bs {
+		b.mu.Lock()
+		l := newLease("pair", Request{Engine: "pair", Priority: Interactive}, clk.now())
+		l.arrivedN, l.gang = arrival, g
+		b.queue = append(b.queue, l)
+		g.shares = append(g.shares, share{b, l})
+		b.mu.Unlock()
+	}
+	clk.set(at2330)
+	if g.commit() || holds(bs[0], "pair") || holds(bs[1], "pair") {
+		t.Fatal("pair jumped an older batch job after its window opened")
+	}
+	tickAll(bs)
+	must(t, nightly.ch)
 }

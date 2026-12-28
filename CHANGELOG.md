@@ -8,6 +8,8 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A lease on several cards can start while an earlier request waits for its hours, or an
+  aged batch request waits for space that no drain can free.
 - The gateway test for queue position no longer races the lease timeout.
 
 ## [v0.8.1] - 2026-12-27
