@@ -103,7 +103,7 @@ card, and llama-swap runs under it.
 - `berth train` locks one or more cards for a training run. berthd refuses other requests until it exits.
 - `berth run --pinned` keeps an app on the card and lets it share.
 
-### Gateway (preview)
+### Gateway
 
 - `berth gateway` puts every engine behind one OpenAI-compatible port. Name a model and Berth starts its engine, waits for the load and streams the answer.
 - ComfyUI's workflow API goes through the same lease.

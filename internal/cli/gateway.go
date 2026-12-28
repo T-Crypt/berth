@@ -37,9 +37,8 @@ func resolveListen(flag, key, def string) string {
 	return def
 }
 
-// runGateway serves one OpenAI-compatible port in front of the node's engines
-// (preview). It can load models, so until the API has authentication it listens
-// on loopback only.
+// runGateway serves one OpenAI-compatible port in front of the node's engines.
+// It can load models, so it listens on loopback only.
 func runGateway(c *Context) int {
 	fs := c.FlagSet()
 	sock := fs.String("socket", defaultSocket(), "the node's berthd socket ($BERTH_SOCKET)")

@@ -24,10 +24,13 @@ Run from the repo root (a worktree):
     # build the binary (quick start: README.md)
     go build -o ~/.local/bin/berth ./cmd/berth
 
+    # the OpenAI and Anthropic SDKs against the gateway (a module of its own; CI runs this too)
+    (cd test/sdk && go vet ./... && go test ./...)
+
     # packages and image, only when you change contrib/packaging or the units (needs Docker, amd64)
     contrib/packaging/check.sh
 
-CI (`.github/workflows/ci.yml`) runs the proof, Windows build and lint commands on Linux in its
+CI (`.github/workflows/ci.yml`) runs the proof, SDK, Windows build and lint commands on Linux in its
 `check` job, a `packages` job runs `contrib/packaging/check.sh`, and a `windows` job runs build, vet
 and `go test ./...` on windows-latest. A test that starts a Unix
 program or relies on Unix signals carries `//go:build unix`; everything else must pass on both. Keep the
@@ -85,6 +88,8 @@ local proof command green before opening a PR; CI must end green at merge.
 - `internal/swapcost` — measured switch times per engine and tier, and chain plans.
 - `test/ui` — dev-only Playwright click/hover check; not part of `go test ./...`,
   never in CI.
+- `test/sdk` — the official OpenAI and Anthropic Go SDKs run against the gateway. It is a module of
+  its own so that no SDK enters Berth's `go.mod`, and `go test ./...` at the root skips it.
 - `contrib/` — systemd user units (and `units.go`, which embeds them for `berth service install`),
   the llama-swap patch, INTEGRATION.md, `chaos/` (the failure scenarios), `bench/` (the swap
   benchmark), `windows/` (the Windows checklist), `packaging/` (the deb, rpm and Arch packages, the
