@@ -43,7 +43,7 @@ func (g *Gateway) fallbackAfter(e *config.Engine) time.Duration {
 // is ensure's outcome); fb set means proxy it there, waited long. A
 // streaming response (w non-nil) gets its loading comments every
 // keepAliveEvery while it waits, as before.
-func (g *Gateway) waitPrimary(ctx context.Context, e *config.Engine, w http.ResponseWriter) (fb *config.Engine, waited time.Duration, err error) {
+func (g *Gateway) waitPrimary(ctx context.Context, e *config.Engine, card string, w http.ResponseWriter) (fb *config.Engine, waited time.Duration, err error) {
 	start := time.Now()
 	// A request that switches to the fallback returns without its engine's
 	// wait being over, and the handler's context goes with it: the wait for
@@ -77,6 +77,10 @@ func (g *Gateway) waitPrimary(ctx context.Context, e *config.Engine, w http.Resp
 			fmt.Fprintf(w, ": berth: loading %s, %d s\n\n", e.Name, int64(time.Since(start).Seconds()))
 			_ = http.NewResponseController(w).Flush()
 		case <-fbAt:
+			// A fallback must respect the same card choice as the primary.
+			if card != "" && !g.engineOn(g.nodeStatus(), e.Fallback, card) {
+				continue
+			}
 			f := g.engineByName(e.Fallback)
 			if f != nil && g.answers(ctx, f.URL) {
 				return f, time.Since(start), nil

@@ -22,6 +22,8 @@ has a matching GitHub release whose body comes from its section below.
   empty answer. (#382)
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
+- Berth rejects repeated GPUs even when a split lists the same card by name and PCI address.
+  A request for `/cards/CARD/v1` now stays on that card when it takes a fallback.
 - `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt

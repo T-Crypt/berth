@@ -1023,14 +1023,14 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 			preamble = true
 			ssePreamble(w)
 			var err error
-			fb, waited, err = g.waitPrimary(r.Context(), t.engine, w)
+			fb, waited, err = g.waitPrimary(r.Context(), t.engine, r.PathValue("card"), w)
 			if err != nil {
 				g.sseFailure(r.Context(), w, t.engine.Name, req.Model, err, anthropic)
 				return
 			}
 		} else {
 			var err error
-			fb, waited, err = g.waitPrimary(r.Context(), t.engine, nil)
+			fb, waited, err = g.waitPrimary(r.Context(), t.engine, r.PathValue("card"), nil)
 			if err != nil {
 				g.startFailed(r.Context(), w, t.engine.Name, req.Model, err, anthropic)
 				return

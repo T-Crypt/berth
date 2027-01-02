@@ -993,9 +993,12 @@ func sharesCard(a, b string) bool {
 	if a == "" || b == "" {
 		return true
 	}
-	bs := strings.Split(strings.ReplaceAll(b, " ", ""), ",")
-	for _, k := range strings.Split(strings.ReplaceAll(a, " ", ""), ",") {
-		if slices.Contains(bs, k) {
+	bs := strings.Split(b, ",")
+	for i, k := range bs {
+		bs[i] = gpu.CardKey(k)
+	}
+	for k := range strings.SplitSeq(a, ",") {
+		if key := gpu.CardKey(k); key != "" && slices.Contains(bs, key) {
 			return true
 		}
 	}

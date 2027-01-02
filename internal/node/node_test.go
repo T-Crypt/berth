@@ -219,6 +219,24 @@ func TestPickNamesEveryCardOfAList(t *testing.T) {
 	}
 }
 
+// The daemon rejects a repeated card even when a name and an address
+// spell it differently. A placement decision must see the same result.
+func TestCardViewsRejectRepeatedCards(t *testing.T) {
+	n := twoCards(t)
+	st := n.Status()
+	for _, key := range []string{"gpu0,0000:01:00.0", "00000000:02:00.0,0000:02:00.0", "gpu1,gpu0,0000:02:00.0"} {
+		if _, err := n.Pick(key); err == nil {
+			t.Fatalf("Pick(%q) accepted a repeated card", key)
+		}
+		if CardsOf(&st, key) != nil || View(&st, key) != nil {
+			t.Errorf("status accepted repeated card %q", key)
+		}
+	}
+	if got := strings.Join(CardsOf(&st, "gpu1,0000:01:00.0"), ","); got != "gpu1,gpu0" {
+		t.Errorf("mixed names and addresses picked %s", got)
+	}
+}
+
 // berth stop of an engine with one lease on two cards drains both shares
 // and names the lease once.
 func TestStopNamesALeaseOnSeveralCardsOnce(t *testing.T) {

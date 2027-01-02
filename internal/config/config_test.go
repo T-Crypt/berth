@@ -1068,13 +1068,13 @@ func TestEngineComposeParsedAndValidated(t *testing.T) {
 // or a comma list of them for one lease on several cards.
 func TestEngineGPUParsedAndValidated(t *testing.T) {
 	const base = "[[engine]]\nname = \"maya\"\ntype = \"llamacpp\"\nurl = \"http://127.0.0.1:8000\"\n"
-	for _, ok := range []string{"gpu1", "gpu12", "0000:41:00.0", "gpu0,gpu1", "gpu3,0000:41:00.0"} {
+	for _, ok := range []string{"gpu1", "gpu12", "0000:41:00.0", "gpu0,gpu1", "gpu3,0000:41:00.0", "0000:1a:00.0,00000000:1A:00.1"} {
 		c, err := Load(write(t, base+"gpu = \""+ok+"\"\n"))
 		if err != nil || c.Engine[0].GPU != ok {
 			t.Errorf("gpu = %q: %v, loaded %q", ok, err, c.Engine[0].GPU)
 		}
 	}
-	for _, bad := range []string{"1", "gpu", "card1", "GPU1", "41:00.0", "gpu0,", "gpu0,,gpu1", "gpu0, gpu1", "gpu0,gpu0"} {
+	for _, bad := range []string{"1", "gpu", "card1", "GPU1", "41:00.0", "gpu0,", "gpu0,,gpu1", "gpu0, gpu1", "gpu0,gpu0", "0000:1a:00.0,00000000:1A:00.0"} {
 		_, err := Load(write(t, base+"gpu = \""+bad+"\"\n"))
 		if err == nil || !strings.Contains(err.Error(), `engine[0] "maya": gpu "`+bad+`"`) {
 			t.Errorf("gpu = %q: error %v, want it refused", bad, err)
@@ -1149,7 +1149,10 @@ func TestOneModelOnTwoCards(t *testing.T) {
 	if _, err := Load(write(t, entry("a", "gpu0", 8080)+entry("b", "gpu1", 8081))); err != nil {
 		t.Errorf("qwen on gpu0 and gpu1: %v", err)
 	}
-	for _, pair := range [][2]string{{"gpu1", "gpu1"}, {"", "gpu1"}} {
+	for _, pair := range [][2]string{
+		{"gpu1", "gpu1"}, {"", "gpu1"},
+		{"gpu0,0000:1a:00.0", "00000000:1A:00.0"},
+	} {
 		_, err := Load(write(t, entry("a", pair[0], 8080)+entry("b", pair[1], 8081)))
 		if err == nil || !strings.Contains(err.Error(), `serves "qwen", which "a" already serves`) {
 			t.Errorf("qwen on %q and %q: %v, want the conflict", pair[0], pair[1], err)
