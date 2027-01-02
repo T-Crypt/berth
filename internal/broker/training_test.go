@@ -229,6 +229,38 @@ func trainingLost(t *testing.T, reason string) *Broker {
 	return b
 }
 
+// A second training waits indefinitely for the first one to return.
+// The ordinary restart countdown would go negative and keep filling the log.
+func TestTrainingReattachWaitHasNoCountdown(t *testing.T) {
+	b := trainingLost(t, runs.ReasonLost)
+	b.started = b.now().Add(-time.Minute)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wait := make(chan string, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = b.Acquire(ctx, Request{Engine: "train-b", Training: true}, func(why string) { wait <- why })
+	}()
+	select {
+	case why := <-wait:
+		if !strings.Contains(why, "train-a") || strings.Contains(why, "waiting up to") {
+			t.Errorf("wait = %q, want the training without a countdown", why)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("train-b did not wait")
+	}
+	before := b.EventLog().Last()
+	b.mu.Lock()
+	b.schedule(b.now().Add(time.Minute))
+	b.mu.Unlock()
+	if b.EventLog().Last() != before {
+		t.Error("another minute of the same wait wrote another event")
+	}
+	cancel()
+	<-done
+}
+
 // A training that has not re-attached yet still locks the card after a
 // daemon restart, with no time limit: other requests are refused at once.
 func TestTrainingLocksTheCardUntilItReattaches(t *testing.T) {
@@ -263,4 +295,30 @@ func TestTrainingRecordLocksOnlyWhileItsProcessLives(t *testing.T) {
 	b.tree = procs.Fake{Starts: map[int]uint64{}}
 	b.Tick(context.Background())
 	must(t, acquire(b, Request{Engine: "chat", Priority: Foreground}))
+}
+
+// A training can lock the second card after the checks on both cards but
+// before the second share joins its queue. The gang must hear the refusal
+// and leave the first card free for another request.
+func TestTrainingBetweenSharesRefusesTheGang(t *testing.T) {
+	bs := node(t, "gpu0", "gpu1")
+	t.Cleanup(func() { shareQueued = nil })
+	var train *Lease
+	shareQueued = func(engine, card string) {
+		if engine == "maya" && card == "gpu0" {
+			train = must(t, acquire(bs[1], Request{Engine: "train-a", Training: true}))
+		}
+	}
+	ls, err := AcquireAll(t.Context(), bs, nil, Request{Engine: "maya", Priority: Foreground, Wait: time.Second}, nil)
+	if len(ls) != 0 || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "gpu1 is locked for training by train-a") {
+		t.Fatalf("maya: leases %v, err %v, want the training refusal", ls, err)
+	}
+	for _, b := range bs {
+		if st := b.Status(); len(st.Waiting) != 0 || holds(b, "maya") {
+			t.Fatalf("maya left a share on %s: %+v", b.cfg.Card, st)
+		}
+	}
+	chat := must(t, acquire(bs[0], Request{Engine: "chat", Priority: Interactive}))
+	chat.Release()
+	train.Release()
 }

@@ -159,6 +159,16 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 	defer close(done)
 	for _, b := range sorted {
 		b.mu.Lock()
+		// A training can lock this card after the first check. Check
+		// again under the queue lock, so either we see the training or
+		// its lockOut sees our share.
+		if err := b.refuse(per[b]); err != nil {
+			b.mu.Unlock()
+			for _, s := range g.shares {
+				_ = s.b.abandon(s.l, err.Error())
+			}
+			return nil, err
+		}
 		l := newLease(id, per[b], b.now())
 		l.arrivedN, l.gang = arrived, g
 		if len(g.shares) > 0 {
