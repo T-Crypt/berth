@@ -335,6 +335,16 @@ func TestProbeErrorIsPerCard(t *testing.T) {
 	}
 }
 
+// Older single-card daemons put passthrough only on the status. A
+// second card in the inventory does not make it a second managed card.
+func TestViewKeepsSingleCardPassthrough(t *testing.T) {
+	vm := &proto.Passthrough{State: proto.CardPassthrough, Driver: "vfio-pci"}
+	st := &proto.Status{GPUs: []proto.GPU{{Scheduled: true}, {Index: 1}}, Passthrough: vm}
+	if got := View(st, "").Passthrough; got != vm {
+		t.Fatalf("default card lost its VM state: got %+v, want %+v", got, vm)
+	}
+}
+
 // One card in a VM is that card's state, not the machine's. A view of the
 // other card still serves; a view of the card in the VM, or of every card
 // when each is in a VM, reports the passthrough.

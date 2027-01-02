@@ -81,6 +81,22 @@ func TestRankRecordedTraining(t *testing.T) {
 	})
 }
 
+// A model split across two cards needs both, even when the node still
+// serves on one of them. Prefer a copy on an unrelated free card.
+func TestRankSplitEngineNeedsEveryCard(t *testing.T) {
+	st := &proto.Status{GPUs: []proto.GPU{
+		{Card: "gpu0", Scheduled: true},
+		{Card: "gpu1", Scheduled: true, Passthrough: &proto.Passthrough{State: proto.CardPassthrough}},
+		{Card: "gpu2", Scheduled: true},
+	}}
+	entries := []*config.Engine{{Name: "split", GPU: "gpu0,gpu1"}, {Name: "spare", GPU: "gpu2"}}
+	blocked := contract.Duration{Source: contract.Unknown, Why: "the card is out of reach"}
+	check(t, Rank(st, entries, nil), []got{
+		{"spare", Free, "the card is free", swapcost.Cold, unknownCold},
+		{"split", Blocked, "the card is passed through to a VM", swapcost.Cold, blocked},
+	})
+}
+
 // Paths rank running, resume, free, drain, blocked; engines on one path keep
 // berth.toml's order. Starts come from the switch book by tier, unknown
 // where it has no samples.
