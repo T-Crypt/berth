@@ -1106,3 +1106,15 @@ func TestCanceledTrainingDuringWaitNotification(t *testing.T) {
 		}
 	})
 }
+
+// Even a tiny explicit size must respect the whole-card free memory floor.
+func TestSizedWholeMachineWaitsForFreeMemory(t *testing.T) {
+	b, c, _ := setup(t, procs.Map{})
+	c.set(gpu.Proc{PID: 101, Name: "python", Used: 24*GiB - 256*gpu.MiB})
+	b.Tick(t.Context())
+	ch := acquire(b, Request{Engine: "strata", WholeMachine: true, Needs: 128 * gpu.MiB})
+	pending(t, ch)
+	c.set()
+	b.Tick(t.Context())
+	must(t, ch).Release()
+}

@@ -15,8 +15,14 @@ has a matching GitHub release whose body comes from its section below.
 
 - Berth counts all of a ComfyUI server's workers before asking it to unload, up to the memory the card reports in use.
 - Removing a ComfyUI history entry no longer ends an idle session when the next visible job finished before the run started.
+- A parked or departing model no longer hides a live engine of the same name on another card.
+  The gateway and `berth fit` resolve aliases on each engine, and context hints skip alternatives
+  known to be too small for the prompt.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
+- An engine with `whole_machine = true` now takes the card to itself even when it also sets `needs_mib`.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
+- A queue bump, priority change or manual switch now follows a multi-card request onto every
+  card, even while it is joining the queues. A request moved to the front can start immediately.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)
@@ -36,9 +42,9 @@ has a matching GitHub release whose body comes from its section below.
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
-- A parked or departing model no longer hides a live engine of the same name on another card.
-  The gateway and `berth fit` resolve aliases on each engine, and context hints skip alternatives
-  known to be too small for the prompt.
+- A minimum turn uses activity since the latest grant or resume. Batch work needs a fresh
+  idle reading at the grace period. Only a drain that can free enough room decides a juggle,
+  and each winning model keeps its turn.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.

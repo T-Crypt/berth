@@ -204,3 +204,21 @@ func TestComfySquatCountsAllWorkers(t *testing.T) {
 		})
 	}
 }
+
+// The model fits beside ComfyUI, but the run asked for the whole machine.
+func TestSizedWholeMachineWaitsForComfy(t *testing.T) {
+	srv, frees := comfyStub(t)
+	tree := procs.Fake{Parents: map[int]int{101: 100}, Starts: map[int]uint64{100: 1, 101: 1}}
+	dir := t.TempDir()
+	keepUpRun(t, dir)
+	b, c := comfyCard(t, dir, []ComfyEngine{{Name: "comfyui", URL: srv.URL}}, tree)
+	c.set(gpu.Proc{PID: 101, Name: "python", Used: 8 * GiB})
+	b.Tick(t.Context())
+
+	ch := acquire(b, Request{Engine: "strata", WholeMachine: true, Needs: 4 * GiB})
+	pending(t, ch)
+	waitFrees(t, frees, 1)
+	c.set(gpu.Proc{PID: 101, Name: "python", Used: 512 * gpu.MiB})
+	b.Tick(t.Context())
+	must(t, ch).Release()
+}
