@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/procs"
@@ -217,6 +218,62 @@ func TestAgedBatchWaiterGivesABatchHolderNoCeiling(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the aged batch waiter did not drain the batch holder")
+	}
+}
+
+// A booking or queue prio can move an aged batch waiter to foreground.
+// A later pinned job must not take the space it needs, on one or more cards.
+func TestReclassifiedWaiterKeepsItsPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		booking bool
+		cards   int
+	}{
+		{"operator", false, 1}, {"booking", true, 1},
+		{"operator-pair", false, 2}, {"booking-pair", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bs := node(t, "gpu0", "gpu1")[:tc.cards]
+				clk := newMinClock(turnBase)
+				for _, c := range bs {
+					c.nowFn = clk.now
+				}
+				b := bs[0]
+				pin := must(t, acquire(b, Request{Engine: "editor", Priority: Interactive, Needs: 12 * GiB, Pinned: true}))
+				large := acquireW(b, Request{Engine: "large", Priority: Batch})
+				firstReason(t, large)
+				clk.set(turnBase.Add(11 * time.Minute))
+				tickAll(bs)
+				if len(promoted(eventsOf(b))) != 1 {
+					t.Fatal("batch waiter did not age")
+				}
+
+				if tc.booking {
+					b.SetBookings([]proto.Booking{book(b, "turn", proto.BookRun, "large", "", 0, time.Hour)})
+				} else if _, err := b.Queue(waiterID(t, b, "large"), QueuePrio, "foreground"); err != nil {
+					t.Fatal(err)
+				}
+				if row := leaseRow(t, b, "large"); row.Priority != "foreground" || row.Position != 1 {
+					t.Fatalf("head = %s at %d, want foreground at 1", row.Priority, row.Position)
+				}
+
+				// The new job fits beside the editor, but the foreground
+				// waiter now has the same protection as any other head.
+				ls, err := AcquireAll(t.Context(), bs, nil, Request{Engine: "small", Priority: Batch, Pinned: true, Needs: 4 * GiB, Wait: time.Second}, nil)
+				if err == nil {
+					t.Error("later pinned job passed a foreground waiter")
+					for _, l := range ls {
+						l.Release()
+					}
+				} else if !strings.Contains(err.Error(), "gave up after 1s") {
+					t.Errorf("small job: %v, want a queue timeout", err)
+				}
+				pin.Release()
+				tickAll(bs)
+				must(t, large.ch).Release()
+			})
+		})
 	}
 }
 

@@ -78,7 +78,7 @@ func (b *Broker) shareFits(l *lease, now time.Time) bool {
 		if !w.window.Contains(now) {
 			continue
 		}
-		if w != l && !w.aged {
+		if w != l && !w.agedBatch() {
 			return false
 		}
 		ok, _, victims := b.evaluate(w, now)
