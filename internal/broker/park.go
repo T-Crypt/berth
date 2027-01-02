@@ -464,7 +464,7 @@ func (b *Broker) Resume(engine string, switched bool) error {
 		l.resumed = true
 		l.switched = switched
 		b.oomRestore(l)
-		l.lostTo, l.lostWhy = "", ""
+		l.lostTo = nil
 		l.arrived = b.now()
 		l.arrivedN = b.order()
 		// The waits from before the park are stale; the runner hears
@@ -526,7 +526,7 @@ func (b *Broker) Switch(engine string) error {
 			continue
 		}
 		l.switched = true
-		l.lostTo, l.lostWhy = "", ""
+		l.lostTo = nil
 		b.schedule(b.now())
 		return nil
 	}

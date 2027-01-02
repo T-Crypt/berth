@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -118,6 +119,55 @@ func TestJuggleLoserDoesNotDrainAfterTheWindow(t *testing.T) {
 	must(t, strata).Release()
 }
 
+// Two busy leases can each beat the same waiter. The second decision
+// must not erase the first, even when both winners are in the same group.
+func TestEachJuggleWinnerKeepsItsLease(t *testing.T) {
+	for _, mode := range []string{"queued", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			r := &turnBusy{}
+			b, _ := jugglers(t, Config{Order: []string{"llama-swap", "image"}, Busy: r.read, JuggleWindow: time.Minute})
+			clk := newMinClock(turnBase)
+			b.nowFn = clk.now
+			model := func(name string) *Lease {
+				return must(t, acquire(b, Request{Engine: name, Group: "llama-swap", Priority: Foreground, Needs: 8 * GiB}))
+			}
+			one, two := model("one"), model("two")
+			r.busy.Store(true)
+			req := Request{Engine: "image", Priority: Foreground, Needs: 24 * GiB}
+			var w *waitAcquire
+			if mode == "queued" {
+				w = acquireW(b, req)
+				firstReason(t, w)
+				b.Tick(t.Context())
+				if n := b.Status().Counters.JugglesStopped; n != 2 {
+					t.Errorf("same waiter counted %d juggles, want 2", n)
+				}
+				clk.set(turnBase.Add(2 * time.Minute))
+			} else {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				_, err := b.Acquire(ctx, req, func(string) { cancel() })
+				if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), context.Canceled.Error()) {
+					t.Fatalf("canceling the loser: %v", err)
+				}
+				r.busy.Store(false)
+			}
+			two.Release()
+			b.Tick(t.Context())
+			if mode == "retry" {
+				w = acquireW(b, req)
+				firstReason(t, w)
+			}
+			if chatDrained(one) {
+				t.Error("a losing request drained the first winner")
+			}
+			one.Release()
+			b.Tick(t.Context())
+			must(t, w.ch).Release()
+		})
+	}
+}
+
 // Outside the window it is a switch, not a juggle: last switch wins.
 func TestSwitchOutsideTheWindowDrains(t *testing.T) {
 	b, _ := jugglers(t, Config{Order: []string{"llama-swap"}, JuggleWindow: 50 * time.Millisecond})
@@ -146,6 +196,61 @@ func TestIdleHolderHandsOver(t *testing.T) {
 	ninfer.Release()
 	b.Tick(context.Background())
 	must(t, comfy).Release()
+}
+
+// An image job needs the space held by a batch embedder. Chat keeps
+// serving alongside it, so neither engine should lose a juggle to the other.
+func TestDrainingAnotherHolderDoesNotDecideAJuggle(t *testing.T) {
+	r := &turnBusy{}
+	r.busy.Store(true)
+	b, _ := jugglers(t, Config{Order: []string{"llama-swap", "image"}, Busy: r.read})
+	b.nowFn = newMinClock(turnBase).now
+	chat := must(t, acquire(b, Request{Engine: "chat", Group: "llama-swap", Priority: Interactive, Needs: 8 * GiB}))
+	embed := must(t, acquire(b, Request{Engine: "embed", Priority: Batch, Needs: 8 * GiB}))
+	image := acquire(b, Request{Engine: "image", Priority: Interactive, Needs: 12 * GiB})
+	drained(t, embed)
+	embed.Release()
+	b.Tick(t.Context())
+	other := must(t, image)
+	if chatDrained(chat) || b.Status().Counters.JugglesStopped != 0 {
+		t.Errorf("expected only embed to give way, juggles: %v", juggleEvents(b))
+	}
+	other.Release()
+	b.Tick(t.Context())
+	r.busy.Store(false)
+	larger := acquireW(b, Request{Engine: "image", Priority: Interactive, Needs: 20 * GiB})
+	why := firstReason(t, larger)
+	if !chatDrained(chat) {
+		t.Errorf("idle chat should yield to the larger image: %s", why)
+	}
+	chat.Release()
+	b.Tick(t.Context())
+	must(t, larger.ch).Release()
+}
+
+// With 8 GiB pinned, draining the busy chat model cannot make room for
+// the job. It is an idle handoff by the time the pinned lease finishes.
+func TestJuggleWaitsUntilADrainCanHelp(t *testing.T) {
+	r := &turnBusy{}
+	r.busy.Store(true)
+	b, _ := jugglers(t, Config{Order: []string{"llama-swap", "image"}, Busy: r.read})
+	b.nowFn = newMinClock(turnBase).now
+	chat := must(t, acquire(b, Request{Engine: "chat", Group: "llama-swap", Priority: Interactive, Needs: 8 * GiB}))
+	pin := must(t, acquire(b, Request{Engine: "batch", Priority: Batch, Pinned: true, Needs: 8 * GiB}))
+	image := acquireW(b, Request{Engine: "image", Priority: Interactive, Needs: 24 * GiB})
+	why := firstReason(t, image)
+	if !strings.Contains(why, "pinned") || strings.Contains(why, "juggle:") || len(juggleEvents(b)) != 0 {
+		t.Errorf("expected to wait only for the pinned lease: %s", why)
+	}
+	r.busy.Store(false)
+	pin.Release()
+	b.Tick(t.Context())
+	if !chatDrained(chat) {
+		t.Error("idle chat should yield after the pinned lease finishes")
+	}
+	chat.Release()
+	b.Tick(t.Context())
+	must(t, image.ch).Release()
 }
 
 // A busy holder (a ComfyUI job running) is in a juggle; unknown counts as busy.
@@ -346,5 +451,39 @@ func TestSwitchWinsAQueuedJuggleLoser(t *testing.T) {
 
 	if err := b.Switch("comfyui"); !IsNotFound(err) || err.Error() != "comfyui has no queued lease" {
 		t.Fatalf("switch with nothing queued = %v", err)
+	}
+}
+
+// A cached idle reading is still current for a general query, but it
+// cannot justify draining an engine whose turn has only just begun.
+func TestHandoffWaitsForThisGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		minTurn, window time.Duration
+	}{
+		{"minimum-turn", time.Minute, -1},
+		{"equal-priority", 0, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := jugglers(t, Config{
+				Order: []string{"swap", "image"}, JuggleWindow: tc.window,
+				Busy: func(string) (bool, bool) { return false, true },
+				BusySince: func(key string, since time.Time) (bool, bool) {
+					if key != "swap" || !since.Equal(turnBase) {
+						t.Errorf("activity key=%q since=%v", key, since)
+					}
+					return false, false
+				},
+			})
+			b.nowFn = newMinClock(turnBase).now
+			holder := must(t, acquire(b, Request{Engine: "chat", Group: "swap", Priority: Foreground, MinTurn: tc.minTurn}))
+			b.Tick(t.Context())
+			waiter := acquire(b, Request{Engine: "image", Priority: Foreground})
+			pending(t, waiter)
+			notDrained(t, holder)
+			holder.Release()
+			b.Tick(t.Context())
+			must(t, waiter).Release()
+		})
 	}
 }

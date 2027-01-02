@@ -27,6 +27,9 @@ has a matching GitHub release whose body comes from its section below.
   runner refuses the drain.
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
+- A minimum turn uses activity since the latest grant or resume. Batch work needs a fresh
+  idle reading at the grace period. Only a drain that can free enough room decides a juggle,
+  and each winning model keeps its turn.
 - `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
