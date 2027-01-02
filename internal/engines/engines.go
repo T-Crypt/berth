@@ -56,7 +56,8 @@ type Watcher struct {
 	exited   map[string]time.Time // engine -> when its run last exited 0
 	reqs     []proto.Request      // the request log, oldest first
 	gen      []genSample          // counter deltas while exactly one model was loaded
-	seen     map[string]bool
+	seen     map[string]requestTag
+	swapHead map[string]activityHead
 	since    time.Time
 	ins      *proto.Insights // the last Insights result, computed at insAt
 	insAt    time.Time
@@ -923,7 +924,7 @@ func (w *Watcher) strata(ctx context.Context, base, keyEnv string, out *proto.En
 	// Strata keeps its last requests in /metrics. Each becomes a row of the
 	// request log under the model /health names, so the ledger and the
 	// leaderboard tell two Strata quants apart on any port.
-	rows := make([]proto.Request, 0, len(m.Requests))
+	rows := make([]loggedRequest, 0, len(m.Requests))
 	for _, q := range m.Requests {
 		status := http.StatusOK
 		switch q.Finish {
@@ -942,7 +943,7 @@ func (w *Watcher) strata(ctx context.Context, base, keyEnv string, out *proto.En
 		if fresh := q.PromptTokens - q.Reused; fresh > 0 && q.PromptMS > 0 {
 			r.PrefillTPS = fresh / (q.PromptMS / 1000)
 		}
-		rows = append(rows, r)
+		rows = append(rows, loggedRequest{Request: r})
 	}
 	w.record(rows)
 	out.MetricsReported = true

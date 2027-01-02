@@ -8,7 +8,10 @@
 package insights
 
 import (
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/proto"
@@ -38,8 +41,16 @@ type Col struct {
 // the given columns; the leaderboard and the recent list cover all of
 // reqs.
 func Compute(reqs []proto.Request, gen []Gen, cols []Col, since, now time.Time) *proto.Insights {
-	in := &proto.Insights{Since: since, Ledger: []proto.LedgerCol{}, Leaderboard: []proto.BoardRow{}, Recent: []proto.Request{}}
+	in := &proto.Insights{Since: since, Ledger: []proto.LedgerCol{}, Leaderboard: []proto.BoardRow{}}
+	// The node log and the harbor query both return oldest first.
+	// Use a view into that slice for each window. Keep the filter for
+	// callers that supply rows in a different order.
+	ordered := sort.SliceIsSorted(reqs, func(i, j int) bool { return reqs[i].T.Before(reqs[j].T) })
 	within := func(d time.Duration) []proto.Request {
+		if ordered {
+			first := sort.Search(len(reqs), func(i int) bool { return now.Sub(reqs[i].T) <= d })
+			return reqs[first:]
+		}
 		var out []proto.Request
 		for _, q := range reqs {
 			if now.Sub(q.T) <= d {
@@ -168,10 +179,82 @@ func Compute(reqs []proto.Request, gen []Gen, cols []Col, since, now time.Time) 
 		in.Leaderboard = append(in.Leaderboard, *r)
 	}
 	sort.Slice(in.Leaderboard, func(i, j int) bool { return in.Leaderboard[i].Output > in.Leaderboard[j].Output })
-	for i := len(reqs) - 1; i >= 0 && len(in.Recent) < 50; i-- {
-		in.Recent = append(in.Recent, reqs[i])
-	}
+	in.Recent = recent(reqs)
 	return in
+}
+
+// recent orders tied llama-swap rows by request number before applying
+// the cutoff. A page may have reached the log after a newer page, or the
+// harbor may already contain rows ingested newest first.
+func recent(reqs []proto.Request) []proto.Request {
+	const limit = 50
+	out := make([]proto.Request, 0, min(len(reqs), limit))
+	for end := len(reqs); end > 0 && len(out) < limit; {
+		start := end - 1
+		for start > 0 && reqs[start-1].T.Equal(reqs[end-1].T) {
+			start--
+		}
+		if start+1 == end {
+			out = append(out, reqs[start])
+		} else {
+			out = appendTied(out, reqs[start:end], limit)
+		}
+		end = start
+	}
+	return out
+}
+
+// Preserve the slots occupied by each engine. For a large tied second,
+// keep only the candidates that can fit in the remaining recent list.
+func appendTied(out, rows []proto.Request, limit int) []proto.Request {
+	type entry struct {
+		number uint64
+		index  int
+	}
+	take := min(len(rows), limit-len(out))
+	type slots struct {
+		count int
+		best  []entry
+	}
+	byEngine := map[string]*slots{}
+	for i := len(rows) - take; i < len(rows); i++ {
+		engine := rows[i].Engine
+		if byEngine[engine] == nil {
+			byEngine[engine] = &slots{}
+		}
+		byEngine[engine].count++
+	}
+	stamp := strconv.FormatInt(rows[0].T.Unix(), 10)
+	for i := range rows {
+		q := &rows[i]
+		group := byEngine[q.Engine]
+		if group == nil {
+			continue
+		}
+		// Only the engine/number@second form identifies a single
+		// sequence. Leave opaque IDs and restart suffixes in log order.
+		raw, ok := strings.CutPrefix(q.ID, q.Engine+"/")
+		id, at, _ := strings.Cut(raw, "@")
+		number, err := strconv.ParseUint(id, 10, 64)
+		if !ok || at != stamp || err != nil || number == 0 || strings.HasPrefix(id, "0") {
+			delete(byEngine, q.Engine)
+			continue
+		}
+		j := sort.Search(len(group.best), func(j int) bool { return group.best[j].number <= number })
+		if j < group.count {
+			best := slices.Insert(group.best, j, entry{number, i})
+			group.best = best[:min(group.count, len(best))]
+		}
+	}
+	for i := len(rows) - 1; i >= len(rows)-take; i-- {
+		q := rows[i]
+		if group := byEngine[q.Engine]; group != nil {
+			q = rows[group.best[0].index]
+			group.best = group.best[1:]
+		}
+		out = append(out, q)
+	}
+	return out
 }
 
 // pct is the p-th percentile (nearest rank) of xs; 0 for none.
