@@ -1087,3 +1087,73 @@ func TestFillingModelKeepsLoadHeadroomBesideParked(t *testing.T) {
 		t.Fatalf("eviction drain reason %q", why)
 	}
 }
+
+// Queueing a wake does not move the weights out of RAM. They still count
+// toward the machine's parking cap until the runner gets its grant.
+func TestQueuedResumeCountsTowardParkCap(t *testing.T) {
+	b, c, _ := parkSetup(t, parkTree(100, 101), 16*GiB, 0)
+	ledger := &park.Ledger{}
+	b.cfg.Card, b.cfg.Ledger = "gpu0", ledger
+	scopedRAM(b, 100, comfyScope, procs.Mem{Anon: 6 * GiB})
+	l := warmLease(t, b, c, "vllm", 8*GiB, 100, 101)
+	game := must(t, acquire(b, Request{Engine: "game", Priority: Hold, Pinned: true}))
+	if err := b.Resume("vllm", false); err != nil {
+		t.Fatal(err)
+	}
+	scopedRAM(b, 100, comfyScope, procs.Mem{Anon: 7 * GiB, Shmem: GiB})
+	b.Tick(t.Context())
+	if got := b.Status().ParkedBytes; got != 8*GiB {
+		t.Errorf("parked while waiting = %d GiB, want 8", got/GiB)
+	}
+	budget := park.Budget{Available: 32 * GiB, Max: 10 * GiB}
+	if ok, why := ledger.Admit("gpu1", park.Totals{}, budget, 4*GiB); ok || !strings.Contains(why, "12.0 GiB parked") {
+		t.Errorf("gpu1: %v, %q, want a refusal at the cap", ok, why)
+	}
+	game.Release()
+	b.Tick(t.Context())
+	select {
+	case <-l.Resumed():
+	default:
+		t.Fatal("the queued wake was not granted")
+	}
+	if ok, why := ledger.Admit("gpu1", park.Totals{}, budget, 4*GiB); !ok {
+		t.Fatalf("after the wake: %s", why)
+	}
+}
+
+// A small park must not let a whole-card request start with less free
+// memory than it would need on the same card with no leases (#389).
+func TestWholeCardWaitsOnAFullCardBesideParked(t *testing.T) {
+	b, c, _ := parkSetup(t, parkTree(100, 101), 16*GiB, 0)
+	warmLease(t, b, c, "vllm", 8*GiB, 100, 101)
+	residual := gpu.Proc{PID: 101, Name: "vllm-engine", Used: 128 * gpu.MiB}
+	other := gpu.Proc{PID: 9, Name: "llama-perplexity", Used: 24*GiB - 384*gpu.MiB}
+	c.set(residual, other)
+	b.Tick(t.Context())
+
+	reasons := make(chan string, 1)
+	ch := make(chan result, 1)
+	go func() {
+		l, err := b.Acquire(t.Context(), Request{Engine: "chat"}, func(s string) { reasons <- s })
+		ch <- result{l, err}
+	}()
+	select {
+	case got := <-ch:
+		t.Fatalf("whole-card request returned with 256 MiB free: lease=%v err=%v", got.l, got.err)
+	case why := <-reasons:
+		if !strings.Contains(why, "256 MiB free, squatters hold") {
+			t.Fatalf("wait reason = %q", why)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no wait reason")
+	}
+
+	// The other application gives back just enough. Keep the park.
+	other.Used -= 256 * gpu.MiB
+	c.set(residual, other)
+	b.Tick(t.Context())
+	must(t, ch).Release()
+	if st := b.Status(); len(st.Leases) != 1 || st.Leases[0].State != "parked" {
+		t.Fatalf("leases = %+v, want the parked engine", st.Leases)
+	}
+}

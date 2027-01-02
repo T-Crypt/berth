@@ -480,6 +480,11 @@ Otherwise the gateway takes the card that costs least to reach, in this order:
 3. a card whose holder drains the usual way;
 4. a card a VM, a pinned lease (a game, a hold) or a cordon keeps, where the request waits.
 
+For a whole-card start, the gateway and `berth fit` also rank a card last if berthd reports that
+unleased work would leave too little memory even after every lease drained. On a split model this check applies to
+each whole-card share (a zero in `needs_mib`). Sized shares and learned sizes keep the previous
+ranking, as do older daemons that omit this information.
+
 Two cards of the same rank go to the entry that comes first in `berth.toml`.
 
 - A card the node does not have answers `404` with the node's cards.

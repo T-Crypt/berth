@@ -1772,6 +1772,33 @@ type cardBudget struct {
 func (c cardBudget) ceiling() uint64 { return sat(c.total, c.reserve+c.baseline+c.squat+c.claimed) }
 func (c cardBudget) avail() uint64   { return sat(c.ceiling(), c.held) }
 
+// wholeCardFloor is the free memory a whole-card request needs when
+// unleased work occupies the card. Guarded devices have their own rules.
+func (b *Broker) wholeCardFloor() uint64 {
+	if b.snap.Total == 0 || b.snap.Guarded {
+		return 0
+	}
+	return max(b.cfg.Reserve, 512*gpu.MiB)
+}
+
+// wholeCardWait checks unleased work just before a whole-card grant.
+// A small park can stay on the card, but the engine still needs the
+// same free memory as it would with no leases (#389).
+func (b *Broker) wholeCardWait(w *lease, squat uint64, now time.Time) string {
+	if w.needs != 0 && !w.wholeMachine {
+		return ""
+	}
+	if n, engines := b.comfySquat(squat); n > 0 {
+		b.comfyPoke(now, engines)
+		return fmt.Sprintf("waiting for ComfyUI to free its models (%d MiB squatted)", n/gpu.MiB)
+	}
+	if squat > 0 && b.snap.Free < b.wholeCardFloor() {
+		return fmt.Sprintf("whole card needed; %d MiB free, squatters hold %d MiB",
+			b.snap.Free/gpu.MiB, squat/gpu.MiB) + b.ownSquat(w.engine)
+	}
+	return ""
+}
+
 // evaluate decides whether w fits now. If not, it returns why and which
 // holders to drain; no victims means draining would not help, so w waits.
 func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
@@ -1810,7 +1837,6 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 		// models (its own /free, applied at its job boundary) and wait
 		// for the memory, instead of granting a load onto weights that
 		// can only die.
-		comfyBytes, comfy := b.comfySquat(budget.squat)
 		if w.needs > 0 && budget.avail() < w.needs {
 			reason := fmt.Sprintf("needs %d MiB; at most %d MiB can be freed",
 				w.needs/gpu.MiB, budget.avail()/gpu.MiB)
@@ -1820,27 +1846,14 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 			if budget.claimed > 0 {
 				reason += fmt.Sprintf("; claims hold %d MiB", budget.claimed/gpu.MiB)
 			}
-			if comfyBytes > 0 {
+			if comfyBytes, comfy := b.comfySquat(budget.squat); comfyBytes > 0 {
 				b.comfyPoke(now, comfy)
 				reason += "; asked ComfyUI to free its models"
 			}
 			return false, reason, nil
 		}
-		wholeCard := w.needs == 0 || w.wholeMachine
-		if comfyBytes > 0 && wholeCard {
-			b.comfyPoke(now, comfy)
-			return false, fmt.Sprintf("waiting for ComfyUI to free its models (%d MiB squatted)",
-				comfyBytes/gpu.MiB), nil
-		}
-		if wholeCard && budget.squat > 0 && b.snap.Total > 0 && !b.snap.Guarded &&
-			b.snap.Free < max(b.cfg.Reserve, 512*gpu.MiB) {
-			// A whole-card engine cannot load into a card that unleased work
-			// has filled: the driver shows almost no free memory, and the
-			// start dies after it takes the lease (#389). Wait like a sized
-			// request, and name what holds the memory.
-			reason := fmt.Sprintf("whole card needed; %d MiB free, squatters hold %d MiB",
-				b.snap.Free/gpu.MiB, budget.squat/gpu.MiB) + b.ownSquat(w.engine)
-			return false, reason, nil
+		if why := b.wholeCardWait(w, budget.squat, now); why != "" {
+			return false, why, nil
 		}
 		if b.snap.Guarded && w.needs > 0 && sat(b.snap.Free, b.cfg.Reserve) < w.needs {
 			return false, "waiting for driver-confirmed free VRAM", nil
@@ -1929,6 +1942,9 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 			return left <= b.cfg.ParkResidualMax && !w.wholeMachine && (need == 0 || need+left+besideHeadroom <= b.ceiling())
 		}
 		if len(warm) > 0 && besideOK(residual) {
+			if why := b.wholeCardWait(w, budget.squat, now); why != "" {
+				return false, why, nil
+			}
 			w.beside = besideLine(warm, residual)
 			return true, "", nil
 		}

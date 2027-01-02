@@ -81,8 +81,11 @@ func Evict(parked []Parked, b Budget, pressure, threshold float64, now time.Time
 		}
 	}
 	for _, p := range byAge {
-		if taken[p.Name] || avail >= b.Floor {
+		if avail >= b.Floor {
 			break
+		}
+		if taken[p.Name] {
+			continue
 		}
 		stop(p)
 		avail += p.Bytes
@@ -151,10 +154,11 @@ func (l *Ledger) others(card string) Totals {
 }
 
 // Admit decides a park of cost on card, whose own figures are mine, against
-// b with the other cards added: their parking RAM and the RAM their engines
-// climb back to come off Available, and their parked RAM goes onto Parked.
-// An admitted park counts as parking on card at once.
+// b with the other cards added. The caller already took its own in-flight
+// parks off Available. Every admitted park counts toward the machine's cap
+// even while it is still moving into RAM.
 func (l *Ledger) Admit(card string, mine Totals, b Budget, cost uint64) (bool, string) {
+	b.Parked += mine.Parking
 	if l == nil {
 		return Admit(b, cost)
 	}
@@ -162,7 +166,7 @@ func (l *Ledger) Admit(card string, mine Totals, b Budget, cost uint64) (bool, s
 	defer l.mu.Unlock()
 	o := l.others(card)
 	b.Available -= min(b.Available, o.Parking+o.ToCome)
-	b.Parked += o.Parked
+	b.Parked += o.Parked + o.Parking
 	ok, why := Admit(b, cost)
 	if ok {
 		if l.cards == nil {

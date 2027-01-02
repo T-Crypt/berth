@@ -9,6 +9,7 @@
 package fit
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -82,6 +83,11 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 			c.Why = "berthd did not report the card"
 		}
 	}
+	if c.Path == Free || c.Path == Drain {
+		if why := wholeCardWait(v, e); why != "" {
+			c.Path, c.Why = Blocked, why
+		}
+	}
 	if c.Path == Blocked {
 		c.Start = contract.Duration{Source: contract.Unknown, Why: "the card is out of reach"}
 		return c
@@ -92,6 +98,32 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 		}
 	}
 	return c
+}
+
+// wholeCardWait reports a card that draining cannot make ready for a
+// whole-card start. A zero in a size list takes the whole card at that
+// position in the engine's gpu list, which can differ from status order.
+func wholeCardWait(v *proto.Status, e *config.Engine) string {
+	if e.LearnSize {
+		return ""
+	}
+	needs := e.NeedsMiB
+	for _, g := range v.GPUs {
+		if !g.WholeCardWait {
+			continue
+		}
+		if len(needs) > 0 {
+			i := 0
+			if len(needs) > 1 {
+				i = slices.Index(node.CardsOf(v, e.GPU), g.Card)
+			}
+			if i < 0 || i >= len(needs) || needs[i] != 0 {
+				continue
+			}
+		}
+		return fmt.Sprintf("unleased work leaves only %d MiB free on %s", g.Free>>20, cmp.Or(g.Card, "the card"))
+	}
+	return ""
 }
 
 // holders names what holds or waits for the card, for a drain's reason.

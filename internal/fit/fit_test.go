@@ -4,14 +4,21 @@
 package fit
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/T-Crypt/berth/internal/broker"
 	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/contract"
+	"github.com/T-Crypt/berth/internal/gpu"
+	"github.com/T-Crypt/berth/internal/node"
+	"github.com/T-Crypt/berth/internal/procs"
 	"github.com/T-Crypt/berth/internal/proto"
 	"github.com/T-Crypt/berth/internal/swapcost"
 )
@@ -177,5 +184,61 @@ func TestOutOfReach(t *testing.T) {
 		if got := OutOfReach(tc.st); got != tc.want {
 			t.Errorf("%s: OutOfReach = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+type occupiedCard gpu.Snapshot
+
+func (c *occupiedCard) Read(context.Context) (gpu.Snapshot, error) { return gpu.Snapshot(*c), nil }
+
+// Both cards have unleased work. Only the second has enough free
+// memory for a whole-card start. With room on both, entry order wins.
+func TestRankAvoidsAFullUnleasedCard(t *testing.T) {
+	events, ids, seq, ledger := node.Shared()
+	var cards []*node.Card
+	var probes [2]occupiedCard
+	read := func(i int, free uint64) {
+		used := 24<<30 - free
+		probes[i] = occupiedCard{Index: i, Total: 24 << 30, Used: used, Free: free, At: time.Now(),
+			Procs: []gpu.Proc{{PID: 101 + i, Name: "other", Used: used}}}
+		cards[i].B.Tick(t.Context())
+	}
+	for i, name := range []string{"gpu0", "gpu1"} {
+		b := broker.New(broker.Config{Card: name, Events: events, IDs: ids, Seq: seq, Ledger: ledger,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, &probes[i], procs.Map{})
+		cards = append(cards, &node.Card{Name: name, B: b})
+	}
+	n, err := node.New(events, ids, cards...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(0, 256*gpu.MiB)
+	read(1, 512*gpu.MiB)
+	es := engines("first", "spare")
+	es[0].GPU, es[1].GPU = "gpu0", "gpu1"
+	st := n.Status()
+	if got := Rank(&st, es, nil); got[0].Engine != "spare" || got[1].Path != Blocked {
+		t.Fatalf("whole-card pick %s, paths %s and %s", got[0].Engine, got[0].Path, got[1].Path)
+	}
+
+	es[0].NeedsMiB = config.MiBs{128}
+	if got := Rank(&st, es, nil); got[0].Engine != "first" {
+		t.Fatalf("sized pick %s", got[0].Engine)
+	}
+	es[0].GPU = "gpu1,gpu0"
+	es[0].NeedsMiB = config.MiBs{128, 0}
+	if got := Rank(&st, es[:1], nil); got[0].Path != Blocked {
+		t.Fatalf("whole second share got %s", got[0].Path)
+	}
+	es[0].NeedsMiB = config.MiBs{0, 128}
+	if got := Rank(&st, es[:1], nil); got[0].Path == Blocked {
+		t.Fatal("the second share asks for only 128 MiB")
+	}
+	es[0].GPU = "gpu0"
+	es[0].NeedsMiB = nil
+	read(0, 512*gpu.MiB)
+	st = n.Status()
+	if got := Rank(&st, es, nil); got[0].Engine != "first" {
+		t.Fatalf("pick after release %s", got[0].Engine)
 	}
 }
