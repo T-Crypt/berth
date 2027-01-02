@@ -150,6 +150,9 @@ type Config struct {
 	// juggle; an idle one hands the card over at once. nil, or known=false,
 	// counts as busy.
 	Busy func(key string) (busy, known bool)
+	// BusySince limits a reading to a grant or the end of a batch grace.
+	// Without it the broker uses Busy alone.
+	BusySince func(key string, since time.Time) (busy, known bool)
 	// Comfy are the node's configured ComfyUI engines (run name, base URL).
 	// When an unprotected run of one squats the card, a waiter asks it to
 	// unload its models through its own /free and waits for the memory,
@@ -291,8 +294,7 @@ type lease struct {
 	id       string
 	engine   string
 	group    string
-	lostTo   string // a juggle this waiter lost: the winner's lease id; it waits, never drains it
-	lostWhy  string
+	lostTo   losses
 	reattach bool // re-attached after a daemon restart: granted is the re-attach, not a fresh switch
 	pinned   bool // never drained (Request.Pinned)
 	training bool // locks the card (Request.Training)
@@ -300,6 +302,9 @@ type lease struct {
 	lockCh   chan string
 	switched bool // a person's switch (Request.Switched)
 	minTurn  time.Duration
+	// A reader without sample times can still be reporting the previous
+	// turn after a resume. Leave its first check to the next device tick.
+	waitTurnPoll bool
 	// unused: since the grant the engine was read up and idle, and never
 	// busy. A probe started it, nobody asked it anything, so it has no
 	// minimum turn to keep. served: it was read busy once.
@@ -454,11 +459,16 @@ func (l *lease) awaitingGrant() bool {
 	return l.state == waiting && l.resumed
 }
 
-// inTurn is whether l is inside its minimum turn: granted, and younger
-// than the turn, by the broker's clock (a duration from the grant, not
-// an order among leases).
-func (l *lease) inTurn(now time.Time) bool {
-	return l.minTurn > 0 && !l.unused && now.Sub(l.granted) < l.minTurn
+// An engine poll can land between device ticks. Check the latest
+// reading when a waiter could take the card before the turn ends.
+func (b *Broker) inTurn(l *lease, now time.Time) bool {
+	if l.minTurn <= 0 || now.Sub(l.granted) >= l.minTurn {
+		return false
+	}
+	if !l.waitTurnPoll {
+		b.readTurn(l)
+	}
+	return !l.unused
 }
 
 // effectivePrio is the class a waiter ranks by: a batch waiter that waited
@@ -524,21 +534,37 @@ func (b *Broker) ageWaiters(now time.Time) {
 	}
 }
 
-// noteServed reads whether each active lease's engine serves, for the
-// minimum turn: a lease seen busy once has served; one seen only idle is
-// unused. With no reading (no watcher, an engine still loading) neither
-// is set, and the turn holds as it always did.
+// A device tick or a waiter can arrive before the first engine poll
+// of this grant. The previous grant's last sample can still be fresh.
+func (b *Broker) holderBusy(l *lease) (busy, known bool) {
+	if b.cfg.BusySince != nil {
+		return b.cfg.BusySince(l.key(), l.granted)
+	}
+	if b.cfg.Busy != nil {
+		return b.cfg.Busy(l.key())
+	}
+	return false, false
+}
+
+// Seeing a request once protects the rest of the turn, including
+// idle gaps. Without a reading an unused engine may be serving again.
+func (b *Broker) readTurn(l *lease) {
+	if l.served {
+		return
+	}
+	busy, known := b.holderBusy(l)
+	l.served = known && busy
+	l.unused = known && !busy
+}
+
 func (b *Broker) noteServed() {
-	if b.cfg.Busy == nil {
+	if b.cfg.Busy == nil && b.cfg.BusySince == nil {
 		return
 	}
 	for _, l := range b.leases {
-		if l.state != active || l.minTurn == 0 || l.served {
-			continue
-		}
-		if busy, known := b.cfg.Busy(l.key()); known {
-			l.served = busy
-			l.unused = !busy
+		if l.state == active && l.minTurn > 0 {
+			l.waitTurnPoll = false
+			b.readTurn(l)
 		}
 	}
 }
@@ -644,7 +670,7 @@ type Broker struct {
 	saveMu     sync.Mutex
 	saveFailed bool
 
-	verdicts map[string]verdict // loser engine key -> the juggle it lost
+	verdicts map[lossID]verdict // losing engine and winning lease -> verdict
 	batches  map[string]*batch  // berth batch: engine or group -> its batch
 	cordoned bool               // berth cordon: grant only holds
 	bookings []proto.Booking    // this card's schedule (SetBookings)
@@ -856,7 +882,7 @@ func New(cfg Config, probe gpu.Probe, tree procs.Tree) *Broker {
 		comfyPoked:     map[string]time.Time{},
 		counters:       counters,
 		saved:          counters,
-		verdicts:       map[string]verdict{},
+		verdicts:       map[lossID]verdict{},
 		batches:        map[string]*batch{},
 		usage:          use,
 		footprints:     foots,
@@ -1486,9 +1512,14 @@ func (l *lease) sendDrain(d Drain) {
 // held.
 func (b *Broker) grant(w *lease, now time.Time) {
 	b.queue = slices.DeleteFunc(b.queue, func(q *lease) bool { return q == w })
+	w.lostTo = nil
 	w.state = active
 	w.granted = now
 	w.grantedN = b.order()
+	// A parked engine can be granted the card again. Only readings
+	// since this grant count toward its minimum turn.
+	w.unused, w.served = false, false
+	w.waitTurnPoll = w.resumed && b.cfg.BusySince == nil
 	w.releaseBaseline = b.snap.Baseline()
 	w.releaseGTTBaseline = b.snap.GTTBaseline()
 	w.contested = b.squatBytes()
@@ -1831,8 +1862,9 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 	}
 	exclusive := w.wholeMachine || w.needs == 0 || b.snap.Total == 0
 
-	var blockers, pending, drainable, kept, warm []*lease
-	var keptWhy string
+	var blockers, pending, drainable, ranked, warm []*lease
+	var keptWhy, rankedWhy string
+	choices := make(map[*lease]juggle)
 	for _, h := range hs {
 		switch {
 		case h.state == parked || h.awaitingGrant():
@@ -1846,27 +1878,28 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 		case h.coolingDown(now):
 			// A drain the runner refused: the engine keeps the card. Ask
 			// again once the pause ends instead of hammering the boundary.
-			kept = append(kept, h)
 			keptWhy = fmt.Sprintf("%s keeps the card after a refused drain; asking again in %s",
 				h.engine, h.drainRetryAt.Sub(now).Round(time.Second))
 		case h.pinned || h.prio > wp, wp != Hold && b.inRun(h, now) && !b.inRun(w, now):
 			blockers = append(blockers, h)
-		case wp != Hold && h.inTurn(now):
+		case wp != Hold && b.inTurn(h, now):
 			// A minimum turn: the holder keeps the card until its turn
 			// ends, whatever the waiter's priority; only a hold (a game,
 			// a call, the operator's own berth hold) takes it out before.
-			kept = append(kept, h)
 			keptWhy = h.turnWhy(now)
 			continue
 		case wp != Hold && b.inBatch(h, w):
 			k, bt := b.batchOf(h)
-			kept = append(kept, h)
 			keptWhy = batchWhy(k, bt)
 			continue
-		case h.prio == wp:
+		case h.prio == wp && (!b.inRun(w, now) || b.inRun(h, now)):
 			// A tie is the holder's, unless it is the waiter's booked turn.
-			if keep, why := b.keeps(h, w, now); keep && (!b.inRun(w, now) || b.inRun(h, now)) {
-				kept, keptWhy = append(kept, h), why
+			if keep, why := b.keeps(h, w, now, choices); keep {
+				if _, contest := choices[h]; contest {
+					ranked, rankedWhy = append(ranked, h), why
+				} else {
+					keptWhy = why
+				}
 				continue
 			}
 			drainable = append(drainable, h)
@@ -1879,10 +1912,15 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 		if len(blockers) > 0 {
 			return false, "held by " + describe(blockers), nil
 		}
-		if len(kept) > 0 {
+		if keptWhy != "" {
 			return false, keptWhy, nil
 		}
+		if len(ranked) > 0 {
+			b.recordJuggles(w, now, choices, ranked)
+			return false, rankedWhy, nil
+		}
 		if len(drainable) > 0 {
+			b.recordJuggles(w, now, choices, drainable)
 			return false, "draining " + describe(drainable), drainable
 		}
 		if len(pending) > 0 {
@@ -1971,6 +2009,7 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 		victims = append(victims, h)
 		freed += b.budget(h)
 		if freed >= w.needs {
+			b.recordJuggles(w, now, choices, victims)
 			return false, "draining " + describe(victims), victims
 		}
 	}
@@ -1978,8 +2017,18 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 	if len(blockers) > 0 {
 		reason += "; held by " + describe(blockers)
 	}
-	if len(kept) > 0 {
+	if keptWhy != "" {
 		reason += "; " + keptWhy
+	}
+	// A ranking has not stopped a drain if the waiter would still be
+	// short even with all the equal-priority models out of its way.
+	for _, h := range ranked {
+		freed += b.budget(h)
+		if freed >= w.needs {
+			b.recordJuggles(w, now, choices, ranked)
+			reason += "; " + rankedWhy
+			break
+		}
 	}
 	if squat > 0 {
 		reason += fmt.Sprintf("; squatters hold %d MiB", squat/gpu.MiB) + b.ownSquat(w.engine)

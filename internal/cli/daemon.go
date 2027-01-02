@@ -195,6 +195,7 @@ func runDaemon(c *Context) int {
 			PreemptAfter:   cfg.PreemptCeiling(),
 			AgeAfter:       cfg.AgeAfterSetting(),
 			Busy:           watcher.Busy,
+			BusySince:      watcher.BusySince,
 			Comfy:          comfy,
 			ReattachWindow: *reattachWin,
 			// The park budget, from [park]: the floor adds the headroom floor

@@ -26,6 +26,9 @@ has a matching GitHub release whose body comes from its section below.
 - `berth stop --wait` reports a refused drain and exits 1 when the model keeps its lease.
 - `berth stop --wait` now waits for every card of a split model and reports the lease stuck if any share is stuck.
 - `berth stop` now stops a running engine that supports parking instead of leaving it in RAM.
+- The RAM cap includes parks in progress and engines waiting for a wake grant. Berth keeps
+  evicting old copies if expired ones leave too little free RAM. A parked engine no longer
+  lets a whole-card start skip the free memory check.
 - A parked engine keeps its RAM accounting during a stop and can still be resumed if the
   runner refuses the drain.
 - An engine that drops the connection before it answers gives a 502 with the code
@@ -39,9 +42,9 @@ has a matching GitHub release whose body comes from its section below.
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
-- The RAM cap includes parks in progress and engines waiting for a wake grant. Berth keeps
-  evicting old copies if expired ones leave too little free RAM. A parked engine no longer
-  lets a whole-card start skip the free memory check.
+- A minimum turn uses activity since the latest grant or resume. Batch work needs a fresh
+  idle reading at the grace period. Only a drain that can free enough room decides a juggle,
+  and each winning model keeps its turn.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.

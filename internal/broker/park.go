@@ -493,7 +493,7 @@ func (b *Broker) ResumeWithID(engine string, switched bool) (uint64, error) {
 		l.resumed = true
 		l.switched = switched
 		b.oomRestore(l)
-		l.lostTo, l.lostWhy = "", ""
+		l.lostTo = nil
 		l.arrived = b.now()
 		l.arrivedN = b.order()
 		l.wakeID = l.arrivedN
@@ -569,6 +569,6 @@ func (b *Broker) Switch(engine string) error {
 // switchWaiter marks a queued lease as a person's switch. b.mu is held.
 func (b *Broker) switchWaiter(l *lease) {
 	l.switched = true
-	l.lostTo, l.lostWhy = "", ""
+	l.lostTo = nil
 	b.schedule(b.now())
 }
