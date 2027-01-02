@@ -1,4 +1,4 @@
-# Gateway (preview)
+# Gateway
 
 - **One port for every engine.** `berth gateway` proxies OpenAI-style requests to the engine
   that serves the requested model, streaming.
@@ -236,6 +236,28 @@ LAN, at this port instead of ComfyUI's, and none of them can send work to a Comf
 The port serves only ComfyUI's routes: the gateway's `/v1/berth/switch` and the chat routes stay on
 the keyed port. Like the gateway, it listens on loopback only.
 
+## OpenAI and Anthropic SDKs
+
+CI runs the official OpenAI and Anthropic Go SDKs against the gateway, with a fake engine behind it. The tests
+cover chat completions, Responses and Anthropic messages, each plain and streamed, with tool calls and errors, on
+an engine that is up and one the request starts. They are in
+[`test/sdk`](https://github.com/T-Crypt/berth/tree/main/test/sdk). SDKs in other languages are not in CI.
+
+Point the OpenAI SDK at `http://127.0.0.1:9799/v1` and the Anthropic SDK at `http://127.0.0.1:9799`, with the
+node key as the API key. The OpenAI Go SDK v4 refuses to send a key over plain HTTP, so give it its loopback option:
+
+```go
+client := openai.NewClient(
+	option.WithBaseURL("http://127.0.0.1:9799/v1"),
+	option.WithAPIKey(key),
+	option.WithUnsafeAllowHTTP(),
+)
+```
+
+An error the gateway writes has the shape the route's SDK reads. On `/v1/messages` and `/v1/messages/count_tokens`
+that is Anthropic's `{"type":"error","error":{...}}`, with Berth's own code in the message. Every other route gets
+OpenAI's `{"error":{...}}` with the code in `code`.
+
 ## Find a request in the log
 
 The gateway answers each request with one `X-Request-ID` header, on errors, refusals and streams too. It puts
@@ -265,7 +287,8 @@ journalctl --user -u berth-gateway | grep request_id=op-42
 | The engine stalls, before its first byte or in the middle of a stream | It waits. The gateway sets no limit on an answer, because a long prefill and a stalled engine look the same from outside. Set a read timeout in your client. |
 | The start estimate passes | Nothing changes. `X-Berth-Start-Estimate` is a lower bound for the client to read, and the gateway never acts on it. |
 | `--ready` passes (10 minutes by default) | It answers 503 `not_ready`, or one error event on a stream. A start still in line leaves it, and an engine that is loading goes on. |
-| The engine refuses or drops the connection before it answers | It answers 502 with an empty body. On a stream that already has its headers, the stream ends with no error event. |
+| The engine refuses or drops the connection before it answers | It answers 502 `engine_unreachable`. On a stream that already has its headers, it sends the same error as the last event. |
+| The engine answers a streaming request with an error after the gateway sent the stream's headers | It sends the engine's error as the last event. An answer that is not an error object in the route's shape comes back quoted, with the code `engine_error`. |
 
 Some starts stay in line after the last client leaves:
 
