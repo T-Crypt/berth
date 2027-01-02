@@ -291,3 +291,109 @@ func TestMinTurnHoldsAfterARequestServed(t *testing.T) {
 		t.Errorf("reason = %q, want %q", got, want)
 	}
 }
+
+// An engine gets a new turn when it comes back from a park. A reading
+// from the previous grant must neither cancel that turn nor keep an
+// idle warm-up on the card.
+func TestMinTurnStartsFreshOnResume(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		busyBefore, knownNow, skipTick bool
+		wantSeconds                    float64
+	}{
+		{"idle-then-unknown", false, false, false, 270},
+		{"busy-then-idle", true, true, false, 0},
+		{"idle-before-poll", false, true, true, 270},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, c, _ := parkSetup(t, parkTree(100, 101), 32*GiB, 0)
+			clk := newMinClock(turnBase)
+			b.nowFn = clk.now
+			busy, known := tc.busyBefore, true
+			b.cfg.Busy = func(key string) (bool, bool) { return busy, known && key == "chat" }
+			chat := must(t, acquire(b, Request{Engine: "chat", Needs: 8 * GiB, MinTurn: 5 * time.Minute}))
+			chat.Attach(100)
+			c.set(gpu.Proc{PID: 101, Name: "chat", Used: 8 * GiB})
+			b.Tick(t.Context())
+
+			clk.set(turnBase.Add(6 * time.Minute))
+			game := acquire(b, Request{Engine: "game", Priority: Foreground, Needs: 20 * GiB})
+			drained(t, chat)
+			if ok, why := chat.Park(); !ok {
+				t.Fatal(why)
+			}
+			c.set(gpu.Proc{PID: 101, Name: "chat", Used: 512 << 20})
+			chat.Parked()
+			b.Tick(t.Context())
+			must(t, game).Release()
+			b.Tick(t.Context())
+
+			busy, known = false, tc.knownNow
+			if err := b.Resume("chat", false); err != nil {
+				t.Fatal(err)
+			}
+			c.set(gpu.Proc{PID: 101, Name: "chat", Used: 8 * GiB})
+			if !tc.skipTick {
+				b.Tick(t.Context())
+			}
+			clk.set(clk.now().Add(30 * time.Second))
+			if got := leaseRow(t, b, "chat").TurnS; got != tc.wantSeconds {
+				t.Errorf("turn after resume = %.0fs, want %.0fs", got, tc.wantSeconds)
+			}
+			next := acquireW(b, Request{Engine: "render", Priority: Foreground, Needs: 20 * GiB})
+			why := firstReason(t, next)
+			if strings.Contains(why, "minimum turn") != (tc.wantSeconds > 0) {
+				t.Errorf("wait after resume: %s", why)
+			}
+			chat.Release()
+			c.set()
+			b.Tick(t.Context())
+			must(t, next.ch).Release()
+		})
+	}
+}
+
+// A request can start and finish between device ticks. A waiter that
+// arrives during the request sees a newer engine reading than the tick.
+func TestMinTurnChecksActivityWhenAWaiterArrives(t *testing.T) {
+	for _, tc := range []struct{ before, during string }{
+		{"idle", "busy"},
+		{"idle", "unknown"},
+		{"unknown", "busy"},
+	} {
+		t.Run(tc.before+"-"+tc.during, func(t *testing.T) {
+			var activity atomic.Value
+			activity.Store(tc.before)
+			b, _ := jugglers(t, Config{Busy: func(string) (bool, bool) {
+				current := activity.Load().(string)
+				return current == "busy", current != "unknown"
+			}})
+			clk := newMinClock(turnBase)
+			b.nowFn = clk.now
+			holder := must(t, acquire(b, Request{Engine: "chat", Priority: Interactive, MinTurn: 5 * time.Minute}))
+			b.Tick(t.Context())
+			clk.set(turnBase.Add(30 * time.Second))
+			activity.Store(tc.during)
+			w := acquireW(b, Request{Engine: "image", Priority: Foreground})
+			if why := firstReason(t, w); !strings.Contains(why, "minimum turn, 4m30s left") {
+				t.Errorf("waiter heard %q", why)
+			}
+			select {
+			case <-holder.Drains():
+				t.Error("drained on an old idle reading")
+			default:
+			}
+
+			activity.Store("idle")
+			b.Tick(t.Context())
+			// A known request protects the gap after it. Losing a reading
+			// alone does not buy a full turn.
+			if kept := b.Status().Leases[0].TurnS > 0; kept != (tc.during == "busy") {
+				t.Errorf("kept turn after %s = %t", tc.during, kept)
+			}
+			holder.Release()
+			b.Tick(t.Context())
+			must(t, w.ch).Release()
+		})
+	}
+}

@@ -39,6 +39,9 @@ has a matching GitHub release whose body comes from its section below.
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
+- A minimum turn uses activity since the latest grant or resume. Batch work needs a fresh
+  idle reading at the grace period. Only a drain that can free enough room decides a juggle,
+  and each winning model keeps its turn.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
