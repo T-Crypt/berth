@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="t d">
+<title id="t">berth: request, lease, llama.cpp inference, release and handoff</title>
+<desc id="d">A live loop of one GPU lease. A chat request for qwen3-27b arrives at the gateway while a ComfyUI prompt waits. berthd grants gpu0 to llama.cpp after the driver reports free memory. llama.cpp loads Qwen3-27B and streams tokens. At the request end, llama.cpp drains, the driver reports the card free, and the lease hands off to ComfyUI. A progress rail under the panels marks Request, Lease, Llama.cpp inference, and Release to handoff.</desc>
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#060b13"/><stop offset=".7" stop-color="#0b1726"/><stop offset="1" stop-color="#10233a"/></linearGradient>
+  <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c1d30"/><stop offset="1" stop-color="#050a12"/></linearGradient>
+  <radialGradient id="moonGlow"><stop offset="0" stop-color="#7ad4f2" stop-opacity=".28"/><stop offset="1" stop-color="#7ad4f2" stop-opacity="0"/></radialGradient>
+  <radialGradient id="amberGlow"><stop offset="0" stop-color="#ffcf7a" stop-opacity=".75"/><stop offset=".4" stop-color="#e8b56f" stop-opacity=".25"/><stop offset="1" stop-color="#e8b56f" stop-opacity="0"/></radialGradient>
+  <radialGradient id="lampGlow"><stop offset="0" stop-color="#ffd38a" stop-opacity=".9"/><stop offset="1" stop-color="#e8b56f" stop-opacity="0"/></radialGradient>
+  <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#132236" stop-opacity=".96"/><stop offset="1" stop-color="#0b1522" stop-opacity=".96"/></linearGradient>
+  <linearGradient id="wood" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6b4a2c"/><stop offset="1" stop-color="#3b2716"/></linearGradient>
+  <linearGradient id="vram" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#1d4a63"/><stop offset="1" stop-color="#7ad4f2"/></linearGradient>
+  <style>
+    .m{font-family:ui-monospace,'JetBrains Mono','SF Mono',Menlo,Consolas,'DejaVu Sans Mono',monospace}
+    .tw{animation:tw 4s ease-in-out infinite}
+    @keyframes tw{0%,100%{opacity:.25}50%{opacity:1}}
+    .lamp{animation:lamp 3.2s ease-in-out infinite}
+    @keyframes lamp{0%,100%{opacity:.55}50%{opacity:1}}
+    .blink{animation:blink 1.2s steps(1) infinite}
+    @keyframes blink{0%,45%{opacity:1}46%,100%{opacity:.15}}
+    .flow{stroke-dasharray:4 5;animation:flow 1.4s linear infinite}
+    @keyframes flow{to{stroke-dashoffset:-18}}
+    .wave{animation:wave 6s ease-in-out infinite alternate}
+    @keyframes wave{from{transform:translateX(-10px)}to{transform:translateX(10px)}}
+    .glow1{animation:glow1 16s linear infinite}
+    .glow2{animation:glow2 16s linear infinite}
+    .glow3{animation:glow3 16s linear infinite}
+    .glow4{animation:glow4 16s linear infinite}
+    .qglow{animation:qglow 16s linear infinite}
+    @keyframes glow1{0%,13%{opacity:.9}15%,93%{opacity:0}95%,100%{opacity:.9}}
+    @keyframes glow2{0%,13%{opacity:0}15%,33%{opacity:.9}35%,100%{opacity:0}}
+    @keyframes glow3{0%,33%{opacity:0}35%,63%{opacity:.9}65%,100%{opacity:0}}
+    @keyframes glow4{0%,63%{opacity:0}65%,93%{opacity:.9}95%,100%{opacity:0}}
+    @keyframes qglow{0%,63%{opacity:0}65%,93%{opacity:1}95%,100%{opacity:0}}
+    .step1{animation:step1 16s linear infinite}
+    .step2{animation:step2 16s linear infinite}
+    .step3{animation:step3 16s linear infinite}
+    .step4{animation:step4 16s linear infinite}
+    @keyframes step1{0%,13%{opacity:1}15%,93%{opacity:0}95%,100%{opacity:1}}
+    @keyframes step2{0%,13%{opacity:0}15%,33%{opacity:1}35%,100%{opacity:0}}
+    @keyframes step3{0%,33%{opacity:0}35%,63%{opacity:1}65%,100%{opacity:0}}
+    @keyframes step4{0%,63%{opacity:0}65%,93%{opacity:1}95%,100%{opacity:0}}
+    .pillidle{animation:pillidle 16s linear infinite}
+    .pillgrant{animation:pillgrant 16s linear infinite}
+    .pillrelease{animation:pillrelease 16s linear infinite}
+    .pillhandoff{animation:pillhandoff 16s linear infinite}
+    @keyframes pillidle{0%,13%{opacity:1}15%,93%{opacity:0}95%,100%{opacity:1}}
+    @keyframes pillgrant{0%,13%{opacity:0}15%,70%{opacity:1}74%,100%{opacity:0}}
+    @keyframes pillrelease{0%,72%{opacity:0}74%,80%{opacity:1}82%,100%{opacity:0}}
+    @keyframes pillhandoff{0%,80%{opacity:0}82%,92%{opacity:1}96%,100%{opacity:0}}
+    .txtgrant{animation:txtgrant 16s linear infinite}
+    .txtfree{animation:txtfree 16s linear infinite}
+    .txtcomfy{animation:txtcomfy 16s linear infinite}
+    @keyframes txtgrant{0%,13%{opacity:0}15%,70%{opacity:1}74%,100%{opacity:0}}
+    @keyframes txtfree{0%,13%{opacity:1}15%,72%{opacity:0}76%,79%{opacity:1}82%,94%{opacity:0}96%,100%{opacity:1}}
+    @keyframes txtcomfy{0%,79%{opacity:0}82%,92%{opacity:1}96%,100%{opacity:0}}
+    .vrallama{animation:vrallama 16s linear infinite;transform-box:fill-box;transform-origin:left}
+    .vramcomfy{animation:vramcomfy 16s linear infinite;transform-box:fill-box;transform-origin:left}
+    @keyframes vrallama{0%,14%{transform:scaleX(0)}28%,72%{transform:scaleX(1)}78%,100%{transform:scaleX(0)}}
+    @keyframes vramcomfy{0%,78%{opacity:0;transform:scaleX(0)}80%,82%{opacity:1;transform:scaleX(0)}88%,92%{opacity:1;transform:scaleX(1)}96%,100%{opacity:0;transform:scaleX(0)}}
+    .inferbody{animation:inferbody 16s linear infinite}
+    .handoffbody{animation:handoffbody 16s linear infinite}
+    @keyframes inferbody{0%,14%{opacity:.38}18%,30%{opacity:.65}34%,72%{opacity:1}76%,94%{opacity:0}96%,100%{opacity:.38}}
+    @keyframes handoffbody{0%,72%{opacity:0}76%,92%{opacity:1}96%,100%{opacity:0}}
+    @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+  </style>
+</defs>
+<rect width="1280" height="400" fill="url(#sky)"/>
+<g fill="#dfe9f5">
+  <circle cx="415" cy="38" r=".8" opacity=".55" class="tw"/><circle cx="705" cy="15" r="1.5" opacity=".7" class="tw" style="animation-delay:.9s"/><circle cx="170" cy="105" r="1.5" opacity=".8" class="tw" style="animation-delay:1.2s"/><circle cx="231" cy="145" r=".8" opacity=".65"/><circle cx="463" cy="62" r=".8" opacity=".48"/><circle cx="855" cy="120" r="1.4" opacity=".7"/><circle cx="435" cy="88" r="1.1" opacity=".6"/><circle cx="983" cy="32" r=".9" opacity=".85"/><circle cx="532" cy="90" r="1.1" opacity=".43"/><circle cx="361" cy="36" r="1.4" opacity=".66"/><circle cx="1220" cy="145" r="1.4" opacity=".7"/><circle cx="1170" cy="95" r=".9" opacity=".7" class="tw" style="animation-delay:1.4s"/><circle cx="30" cy="238" r="1.4" opacity=".7"/><circle cx="248" cy="151" r=".9" opacity=".85"/><circle cx="1272" cy="101" r="1.1" opacity=".75" class="tw" style="animation-delay:1.3s"/><circle cx="25" cy="139" r="1.1" opacity=".56"/>
+</g>
+<circle cx="92" cy="72" r="80" fill="url(#moonGlow)"/>
+<circle cx="92" cy="72" r="34" fill="#1d3550"/><circle cx="92" cy="72" r="34" fill="none" stroke="#7ad4f2" stroke-opacity=".55" stroke-width="1.5"/>
+<path d="M80 50a34 34 0 0 1 0 44a30 30 0 0 0 0-44z" fill="#2b4a6a" opacity=".6"/>
+<g fill="#0f1e31" opacity=".9">
+  <path d="M0 200c30-30 70-34 96-14c20-28 70-30 92 2c26-10 54 0 64 24H0z"/>
+  <path d="M300 222c22-24 60-26 80-8c18-20 56-20 72 4c22-6 40 4 46 18H300z" opacity=".7"/>
+</g>
+<rect y="300" width="1280" height="100" fill="url(#sea)"/>
+<g class="wave" stroke="#7ad4f2" stroke-opacity=".12" stroke-width="1.4" stroke-linecap="round">
+  <line x1="662" y1="365" x2="730" y2="365"/><line x1="144" y1="392" x2="174" y2="392"/><line x1="1122" y1="366" x2="1154" y2="366"/><line x1="1160" y1="382" x2="1217" y2="382"/><line x1="1049" y1="391" x2="1102" y2="391"/><line x1="113" y1="363" x2="163" y2="363"/><line x1="335" y1="360" x2="402" y2="360"/><line x1="805" y1="386" x2="833" y2="386"/><line x1="570" y1="388" x2="603" y2="388"/><line x1="24" y1="374" x2="92" y2="374"/><line x1="179" y1="397" x2="248" y2="397"/><line x1="1071" y1="391" x2="1122" y2="391"/>
+</g>
+
+<rect x="14" y="340" width="262" height="12" rx="2" fill="url(#wood)"/>
+<g stroke="#2a1a0e" stroke-opacity=".6"><line x1="20" y1="341" x2="20" y2="351"/><line x1="54" y1="341" x2="54" y2="351"/><line x1="88" y1="341" x2="88" y2="351"/><line x1="122" y1="341" x2="122" y2="351"/><line x1="156" y1="341" x2="156" y2="351"/><line x1="190" y1="341" x2="190" y2="351"/><line x1="224" y1="341" x2="224" y2="351"/><line x1="258" y1="341" x2="258" y2="351"/></g>
+<g fill="#2e1f12"><rect x="30" y="350" width="12" height="60"/><rect x="144" y="350" width="12" height="60"/><rect x="250" y="350" width="12" height="60"/></g>
+<g id="llama">
+  <ellipse cx="128" cy="338" rx="70" ry="5" fill="#000" opacity=".35"/>
+  <g fill="#f4edda" stroke="#d6c9a8" stroke-width="1.2">
+    <rect x="84" y="296" width="13" height="42" rx="5"/><rect x="104" y="300" width="13" height="38" rx="5"/><rect x="140" y="300" width="13" height="38" rx="5"/><rect x="160" y="296" width="13" height="42" rx="5"/>
+    <circle cx="66" cy="270" r="11"/><ellipse cx="124" cy="282" rx="62" ry="34"/>
+    <rect x="146" y="188" width="36" height="104" rx="17"/><rect x="140" y="150" width="58" height="50" rx="22"/><ellipse cx="190" cy="186" rx="20" ry="14"/>
+  </g>
+  <g stroke="#e6dbc0" stroke-width="2" fill="none" stroke-linecap="round">
+    <path d="M152 214q8 4 0 8M170 230q8 4 0 8M152 248q8 4 0 8M170 264q8 4 0 8M84 270q8 4 0 8M108 262q8 4 0 8M132 268q8 4 0 8"/>
+  </g>
+  <rect x="148" y="132" width="10" height="24" rx="5" fill="#f4edda" stroke="#d6c9a8"/><rect x="170" y="132" width="10" height="24" rx="5" fill="#f4edda" stroke="#d6c9a8"/>
+  <path d="M136 160q2-26 32-28q30 2 32 26z" fill="#1b2a44" stroke="#2a3f63"/><path d="M180 152q22-2 30 8q-14 4-34 0z" fill="#22365a"/>
+  <circle cx="168" cy="132" r="4" fill="#e8b56f"/><rect x="142" y="154" width="52" height="5" rx="2" fill="#2a3f63"/>
+  <circle cx="178" cy="176" r="3.6" fill="#1a1a22"/><circle cx="179.3" cy="174.8" r="1.1" fill="#fff"/><ellipse cx="186" cy="192" rx="6" ry="3.5" fill="#f3a6a0" opacity=".75"/>
+  <path d="M200 190q4 3 7 1" stroke="#8a7a5a" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+  <path d="M176 268q22 18 40 38" stroke="#7a5a33" stroke-width="3" fill="none" stroke-linecap="round"/>
+</g>
+<circle cx="226" cy="318" r="40" fill="url(#amberGlow)" class="lamp"/>
+<path d="M216 308v-8a10 10 0 0 1 20 0v8" fill="none" stroke="#c99645" stroke-width="4"/>
+<rect x="210" y="306" width="32" height="28" rx="6" fill="#e8b56f" stroke="#ffd38a"/>
+<circle cx="226" cy="317" r="3.5" fill="#5a3d12"/><rect x="224.5" y="318" width="3" height="8" rx="1.5" fill="#5a3d12"/>
+<rect x="208" y="334" width="36" height="6" rx="2" fill="#1a2433"/>
+
+<g class="m" text-anchor="end">
+  <text x="1238" y="72" font-size="64" font-weight="700" fill="#f0f5fa">berth<tspan fill="#e8b56f">.</tspan></text>
+  <text x="1238" y="100" font-size="16" fill="#cbd8e8">the VRAM leasing service for every GPU you run</text>
+  <text x="1238" y="126" font-size="17" fill="#e8b56f">Lease. Hand off. Never collide.</text>
+</g>
+
+<rect x="268" y="332" width="982" height="10" rx="2" fill="url(#wood)"/>
+<g fill="#2e1f12"><rect x="282" y="342" width="12" height="58"/><rect x="540" y="342" width="12" height="58"/><rect x="886" y="342" width="12" height="58"/><rect x="1210" y="342" width="12" height="58"/></g>
+
+<rect x="280" y="150" width="296" height="182" rx="12" fill="url(#panel)" stroke="#2a4e68" stroke-width="1.5"/>
+<rect class="glow1" x="280" y="150" width="296" height="182" rx="12" fill="none" stroke="#7ad4f2" stroke-width="2" opacity="0"/>
+<g class="m">
+  <text x="294" y="174" font-size="10" letter-spacing="2" fill="#8ba0b8">REQUEST</text>
+  <text x="562" y="174" text-anchor="end" font-size="10" fill="#8ba0b8">gateway :9799</text>
+  <text x="294" y="199" font-size="12.5" fill="#e6f7ff">POST /v1/chat/completions</text>
+  <text x="294" y="219" font-size="11" fill="#7ad4f2">model: qwen3-27b</text>
+  <line x1="294" y1="231" x2="562" y2="231" stroke="#243549"/>
+  <rect x="294" y="242" width="268" height="30" rx="7" fill="#123047" stroke="#7ad4f2" stroke-width="1.2"/>
+  <text x="306" y="262" font-size="12" fill="#e6f7ff">chat · qwen3-27b</text>
+  <text x="550" y="261" text-anchor="end" font-size="10" fill="#7ad4f2">stream</text>
+  <rect x="294" y="280" width="268" height="30" rx="7" fill="#151b24" stroke="#5d7ea6" stroke-width="1.1"/>
+  <rect class="qglow" x="294" y="280" width="268" height="30" rx="7" fill="none" stroke="#e8b56f" stroke-width="2" opacity="0"/>
+  <text x="306" y="300" font-size="12" fill="#cbd8e8">comfyui · /prompt</text>
+  <text x="550" y="299" text-anchor="end" font-size="10" fill="#e8b56f">queued</text>
+  <text x="294" y="324" font-size="9.5" fill="#8ba0b8">OpenAI · Anthropic · Responses · ComfyUI</text>
+</g>
+
+<g class="m">
+  <path class="flow" d="M578 246h12" stroke="#7ad4f2" stroke-width="2" fill="none"/>
+  <path d="M590 241l7 5l-7 5" fill="none" stroke="#7ad4f2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="flow" d="M900 246h12" stroke="#7ad4f2" stroke-width="2" fill="none"/>
+  <path d="M912 241l7 5l-7 5" fill="none" stroke="#7ad4f2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+
+<rect x="598" y="150" width="300" height="182" rx="12" fill="url(#panel)" stroke="#2a4e68" stroke-width="1.5"/>
+<rect class="glow2" x="598" y="150" width="300" height="182" rx="12" fill="none" stroke="#7ad4f2" stroke-width="2" opacity="0"/>
+<rect class="glow4" x="598" y="150" width="300" height="182" rx="12" fill="none" stroke="#e8b56f" stroke-width="2" opacity="0"/>
+<g class="m">
+  <text x="612" y="174" font-size="10" letter-spacing="2" fill="#8ba0b8">BERTHD · LEASE</text>
+  <text x="884" y="174" text-anchor="end" font-size="10" fill="#7ee8ac">driver-gated</text>
+  <text x="612" y="199" font-size="12.5" fill="#cbd8e8">gpu0 · RTX 4090</text>
+  <text x="884" y="199" text-anchor="end" font-size="10.5" fill="#8ba0b8">24 GiB</text>
+  <text x="612" y="224" font-size="10" fill="#8ba0b8">VRAM</text>
+  <text class="txtgrant" x="884" y="224" text-anchor="end" font-size="10.5" fill="#7ad4f2">21.9 / 24 GiB</text>
+  <text class="txtfree" x="884" y="224" text-anchor="end" font-size="10.5" fill="#8ba0b8" opacity="0">0 / 24 GiB</text>
+  <text class="txtcomfy" x="884" y="224" text-anchor="end" font-size="10.5" fill="#e8b56f" opacity="0">14 / 24 GiB</text>
+  <rect x="612" y="232" width="272" height="12" rx="6" fill="#16263a"/>
+  <rect class="vrallama" x="612" y="232" width="248" height="12" rx="6" fill="url(#vram)"/>
+  <rect class="vramcomfy" x="612" y="232" width="158" height="12" rx="6" fill="#e8b56f" opacity="0"/>
+  <g class="pillidle"><rect x="612" y="258" width="272" height="34" rx="7" fill="#151b24" stroke="#5d7ea6" stroke-width="1.1"/><text x="624" y="280" font-size="12" fill="#cbd8e8">driver check · waiting</text></g>
+  <g class="pillgrant"><rect x="612" y="258" width="272" height="34" rx="7" fill="#123047" stroke="#7ad4f2" stroke-width="1.3"/><text x="624" y="280" font-size="12.5" fill="#e6f7ff">lease granted → llama.cpp</text></g>
+  <g class="pillrelease" opacity="0"><rect x="612" y="258" width="272" height="34" rx="7" fill="#2a2111" stroke="#e8b56f" stroke-width="1.3"/><text x="624" y="280" font-size="12" fill="#ffe2a6">release · llama.cpp drained</text></g>
+  <g class="pillhandoff" opacity="0"><rect x="612" y="258" width="272" height="34" rx="7" fill="#0f2a1f" stroke="#7ee8ac" stroke-width="1.3"/><text x="624" y="280" font-size="12" fill="#bff0d1">handoff → comfyui granted</text></g>
+  <text x="612" y="324" font-size="9.5" fill="#8ba0b8">grant waits for driver to show free</text>
+</g>
+
+<rect x="920" y="150" width="318" height="182" rx="12" fill="url(#panel)" stroke="#2a4e68" stroke-width="1.5"/>
+<rect class="glow3" x="920" y="150" width="318" height="182" rx="12" fill="none" stroke="#7ad4f2" stroke-width="2" opacity=".9"/>
+<rect class="glow4" x="920" y="150" width="318" height="182" rx="12" fill="none" stroke="#e8b56f" stroke-width="2" opacity="0"/>
+<g class="inferbody m">
+  <text x="934" y="174" font-size="10" letter-spacing="2" fill="#8ba0b8">INFERENCE</text>
+  <text x="1224" y="174" text-anchor="end" font-size="10" fill="#7ee8ac">lease held</text>
+  <text x="934" y="200" font-size="18" font-weight="700" fill="#e6f7ff">llama.cpp</text>
+  <text x="1224" y="199" text-anchor="end" font-size="10" fill="#8ba0b8">llama-server</text>
+  <text x="934" y="220" font-size="10.5" fill="#cbd8e8">Qwen3-27B · Q4_K_M · 21.9 GiB</text>
+  <rect x="934" y="232" width="290" height="62" rx="7" fill="#08111c" stroke="#243549"/>
+  <text x="946" y="249" font-size="9.5" fill="#8ba0b8">$ llama-server -m qwen3-27b.gguf</text>
+  <text x="946" y="266" font-size="9.5" fill="#7ad4f2">POST /v1/chat/completions → 200</text>
+  <text x="946" y="285" font-size="11.5" fill="#e6f7ff">"The card is yours<tspan class="blink">▍</tspan>"</text>
+  <text x="934" y="324" font-size="9.5" fill="#7ee8ac">streaming · tokens to client</text>
+</g>
+<g class="handoffbody m" opacity="0">
+  <text x="934" y="174" font-size="10" letter-spacing="2" fill="#8ba0b8">HANDOFF</text>
+  <text x="1224" y="174" text-anchor="end" font-size="10" fill="#7ee8ac">driver free</text>
+  <text x="934" y="200" font-size="18" font-weight="700" fill="#ffe2a6">comfyui</text>
+  <text x="1224" y="199" text-anchor="end" font-size="10" fill="#8ba0b8">next tenant</text>
+  <text x="934" y="220" font-size="10.5" fill="#cbd8e8">flux workflow · 14 GiB</text>
+  <rect x="934" y="232" width="290" height="62" rx="7" fill="#08111c" stroke="#e8b56f" stroke-opacity=".55"/>
+  <text x="946" y="249" font-size="9.5" fill="#8ba0b8">llama.cpp: request end → drained</text>
+  <text x="946" y="266" font-size="9.5" fill="#7ee8ac">driver: 24 / 24 GiB free</text>
+  <text x="946" y="285" font-size="11.5" fill="#ffe2a6">lease granted → comfyui<tspan class="blink">▍</tspan></text>
+  <text x="934" y="324" font-size="9.5" fill="#e8b56f">handoff · llama.cpp released</text>
+</g>
+
+<rect x="280" y="348" width="958" height="38" rx="10" fill="#0f1a28" stroke="#2a4e68" stroke-width="1.2"/>
+<line x1="400" y1="359" x2="1120" y2="359" stroke="#243549" stroke-width="1.5"/>
+<g class="m" text-anchor="middle" font-size="10">
+  <circle cx="400" cy="359" r="4.5" fill="#16263a" stroke="#5d7ea6"/>
+  <circle cx="640" cy="359" r="4.5" fill="#16263a" stroke="#5d7ea6"/>
+  <circle cx="880" cy="359" r="4.5" fill="#16263a" stroke="#5d7ea6"/>
+  <circle cx="1120" cy="359" r="4.5" fill="#16263a" stroke="#5d7ea6"/>
+  <text x="400" y="378" fill="#8ba0b8">1 REQUEST</text>
+  <text x="640" y="378" fill="#8ba0b8">2 LEASE</text>
+  <text x="880" y="378" fill="#8ba0b8">3 LLAMA.CPP INFERENCE</text>
+  <text x="1120" y="378" fill="#8ba0b8">4 RELEASE → HANDOFF</text>
+</g>
+<g class="step1 m" text-anchor="middle" font-size="10" opacity="0">
+  <circle cx="400" cy="359" r="8" fill="#7ad4f2" opacity=".22"/><circle cx="400" cy="359" r="4.5" fill="#7ad4f2"/>
+  <text x="400" y="378" fill="#e6f7ff">1 REQUEST</text>
+</g>
+<g class="step2 m" text-anchor="middle" font-size="10" opacity="0">
+  <circle cx="640" cy="359" r="8" fill="#7ad4f2" opacity=".22"/><circle cx="640" cy="359" r="4.5" fill="#7ad4f2"/>
+  <text x="640" y="378" fill="#e6f7ff">2 LEASE</text>
+</g>
+<g class="step3 m" text-anchor="middle" font-size="10">
+  <circle cx="880" cy="359" r="8" fill="#7ad4f2" opacity=".22"/><circle cx="880" cy="359" r="4.5" fill="#7ad4f2"/>
+  <text x="880" y="378" fill="#e6f7ff">3 LLAMA.CPP INFERENCE</text>
+</g>
+<g class="step4 m" text-anchor="middle" font-size="10" opacity="0">
+  <circle cx="1120" cy="359" r="8" fill="#e8b56f" opacity=".24"/><circle cx="1120" cy="359" r="4.5" fill="#e8b56f"/>
+  <text x="1120" y="378" fill="#ffe2a6">4 RELEASE → HANDOFF</text>
+</g>
+
+<path id="moor" d="M244 316C262 303 268 280 280 270" fill="none" stroke="#7ad4f2" stroke-opacity=".55" stroke-width="1.6" stroke-dasharray="5 6"/>
+<circle r="3.5" fill="#bff0ff"><animateMotion dur="3s" repeatCount="indefinite"><mpath href="#moor"/></animateMotion></circle>
+
+<rect y="400" width="1280" height="240" fill="#060b13"/>
+<line x1="0" y1="400" x2="1280" y2="400" stroke="#243549" stroke-width="1.5"/>
+<g class="m" text-anchor="middle">
+  <text x="640" y="484" font-size="29" fill="#e6f7ff">Chat, image, voice, training and games take turns on your GPU.</text>
+  <text x="640" y="532" font-size="19" fill="#8ba0b8">Requests, leases, inference, release and handoff, gated by the GPU driver.</text>
+  <text x="640" y="588" font-size="17"><tspan fill="#7ad4f2">github.com/T-Crypt/berth</tspan><tspan fill="#8ba0b8" dx="10">· one Go binary · Apache-2.0</tspan></text>
+</g>
+</svg>
