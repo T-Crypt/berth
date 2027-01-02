@@ -15,6 +15,8 @@ has a matching GitHub release whose body comes from its section below.
 
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
+- A queue bump, priority change or manual switch now follows a multi-card request onto every
+  card, even while it is joining the queues. A request moved to the front can start immediately.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)

@@ -10,6 +10,7 @@ package broker
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/T-Crypt/berth/internal/proto"
 )
@@ -35,7 +36,6 @@ const dropReason = "dropped from the queue by the operator (berth queue drop)"
 // neither can be set here. The returned line says what changed.
 func (b *Broker) Queue(id string, action QueueAction, prio string) (string, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	var w *lease
 	for _, q := range b.queue {
 		if q.id == id {
@@ -43,7 +43,30 @@ func (b *Broker) Queue(id string, action QueueAction, prio string) (string, erro
 		}
 	}
 	if w == nil {
+		b.mu.Unlock()
 		return "", notFound(fmt.Sprintf("no waiter %s on this card", id))
+	}
+	reordering := w.gang != nil && (action == QueueBump || action == QueuePrio)
+	if reordering {
+		// Take the same lock order as the grant, including the cards
+		// still to queue. A grant or a withdrawal may have won the gap.
+		b.mu.Unlock()
+		g := w.gang
+		for _, card := range g.cards {
+			card.mu.Lock()
+		}
+		defer func() {
+			for i := len(g.cards) - 1; i >= 0; i-- {
+				g.cards[i].mu.Unlock()
+			}
+		}()
+		for _, s := range g.shares {
+			if !slices.Contains(s.b.queue, s.l) {
+				return "", notFound(fmt.Sprintf("no waiter %s on this card", id))
+			}
+		}
+	} else {
+		defer b.mu.Unlock()
 	}
 	var detail string
 	switch action {
@@ -71,7 +94,35 @@ func (b *Broker) Queue(id string, action QueueAction, prio string) (string, erro
 	default:
 		return "", fmt.Errorf("unknown queue action %q (bump, prio, drop)", action)
 	}
+	b.noteOrder(w, detail)
+	if reordering {
+		for _, s := range w.gang.shares {
+			if s.l != w {
+				s.l.takeOrder(w)
+				s.b.sortQueue()
+				s.b.noteOrder(s.l, detail)
+			}
+		}
+		// A new head may already fit. Give each card a turn after
+		// every share has the new order, without waiting for a poll.
+		for _, s := range w.gang.shares {
+			s.b.schedule(s.b.now())
+		}
+	} else if action != QueueDrop {
+		b.schedule(b.now())
+	}
+	return detail, nil
+}
+
+// takeOrder copies only a person's changes. Bookings belong to each card.
+func (l *lease) takeOrder(from *lease) {
+	l.bumpedN = from.bumpedN
+	if from.operatorPrio {
+		l.prio, l.basePrio, l.operatorPrio, l.booking = from.basePrio, from.basePrio, true, ""
+	}
+}
+
+func (b *Broker) noteOrder(w *lease, detail string) {
 	b.emit(proto.Event{Kind: proto.EvQueueOverride, Lease: w.id, Engine: w.engine, Detail: detail})
 	b.log.Info("queue override", "lease", w.id, "engine", w.engine, "change", detail)
-	return detail, nil
 }

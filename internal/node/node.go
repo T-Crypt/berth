@@ -278,6 +278,11 @@ func (n *Node) Queue(id string, action broker.QueueAction, prio string) (string,
 			first = cmpErr(first, err)
 			continue
 		}
+		// Bump and prio move the whole lease under the cards' locks.
+		// A drop still goes to each waiting share.
+		if action != broker.QueueDrop {
+			return d, nil
+		}
 		detail = d
 	}
 	if detail == "" {

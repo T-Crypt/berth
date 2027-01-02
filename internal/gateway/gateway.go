@@ -1404,6 +1404,7 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 	s.waiters++
 	g.mu.Unlock()
 	defer g.leave(ctx, e, s)
+	retrySwitch := false
 	if starting {
 		// This gateway runs the start, so its switch gets measured. The
 		// engine's position is read now, before its reads begin: the
@@ -1426,9 +1427,9 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 		}
 		go g.run(e, s, ready, switched, g.logFor(ctx))
 	} else if switched {
-		// A start no person asked for is already queued, and may have
-		// lost a juggle: the person's switch goes to its lease.
-		g.switchQueued(e)
+		// A request started the run. It may have lost a juggle or
+		// it may still be on its way to the queue.
+		retrySwitch = g.switchQueued(e)
 	}
 
 	deadline := time.Now().Add(ready)
@@ -1455,7 +1456,29 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 		if time.Now().After(deadline) {
 			return g.queued(e, &startError{code: "not_ready", msg: fmt.Sprintf("%s did not answer within %s", e.Name, ready)})
 		}
+		if retrySwitch {
+			retrySwitch = g.switchWhenQueued(e, s)
+		}
 	}
+}
+
+// switchWhenQueued follows a switch that found no waiter. Only send it
+// again once the same start is in line. Return true to check again on
+// the next readiness probe.
+func (g *Gateway) switchWhenQueued(e *config.Engine, s *started) bool {
+	st := node.View(g.nodeStatus(), e.GPU)
+	g.mu.Lock()
+	pending := g.running[e.Name] == s && !s.withdrawn && !s.answered && s.grantAt.IsZero()
+	g.mu.Unlock()
+	if !pending || st == nil {
+		return pending
+	}
+	match := func(l proto.Lease) bool { return l.Engine == e.Name }
+	if slices.ContainsFunc(st.Waiting, match) {
+		g.switchQueued(e)
+		return false
+	}
+	return !slices.ContainsFunc(st.Leases, match)
 }
 
 // codeWithdrawn marks a start that ended because its last client left.

@@ -96,15 +96,17 @@ func (g *Gateway) waitForWake(ctx context.Context, engine string, since uint64) 
 	}
 }
 
-// switchQueued tells berthd a person switched to e while its start waits in
-// the queue. Nothing queued is no error: the start may be granted already.
-func (g *Gateway) switchQueued(e *config.Engine) {
+// switchQueued tells berthd a person switched to e. A refusal means
+// there is no queued lease. The run may still be on its way to the queue.
+func (g *Gateway) switchQueued(e *config.Engine) (noWaiter bool) {
 	conn, raw, err := server.Dial(g.Socket)
 	if err != nil {
-		return
+		return false
 	}
 	defer raw.Close()
-	if conn.Send(proto.Msg{Op: proto.OpSwitch, Engine: e.Name}) == nil {
-		_, _ = conn.Recv()
+	if conn.Send(proto.Msg{Op: proto.OpSwitch, Engine: e.Name}) != nil {
+		return false
 	}
+	m, err := conn.Recv()
+	return err == nil && m.Op == proto.OpRefused
 }

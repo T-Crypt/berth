@@ -506,15 +506,25 @@ func subtract(as, bs []*lease) []*lease {
 // Request.Switched does at acquire: it wins a juggle it already lost.
 func (b *Broker) Switch(engine string) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	for _, l := range b.queue {
 		if l.engine != engine && l.key() != engine {
 			continue
 		}
-		l.switched = true
-		l.lostTo, l.lostWhy = "", ""
-		b.schedule(b.now())
+		if l.gang != nil {
+			b.mu.Unlock()
+			return l.gang.switchTo(engine)
+		}
+		b.switchWaiter(l)
+		b.mu.Unlock()
 		return nil
 	}
+	b.mu.Unlock()
 	return notFound(engine + " has no queued lease")
+}
+
+// switchWaiter marks a queued lease as a person's switch. b.mu is held.
+func (b *Broker) switchWaiter(l *lease) {
+	l.switched = true
+	l.lostTo, l.lostWhy = "", ""
+	b.schedule(b.now())
 }

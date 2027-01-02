@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/procs"
@@ -33,6 +34,66 @@ func waiterID(t *testing.T, b *Broker, engine string) string {
 	}
 	t.Fatalf("no waiter %s in %v", engine, queueOrder(b))
 	return ""
+}
+
+// An operator can see the first share before the second joins the
+// queue. If only the first share changes place, two gangs can each
+// head one queue and neither can take the two free cards.
+func TestQueueChangeWhileJoiningCards(t *testing.T) {
+	for _, action := range []QueueAction{QueueBump, QueuePrio} {
+		t.Run(string(action), func(t *testing.T) {
+			bs := node(t, "gpu0", "gpu1")
+			game := must(t, acquire(bs[0], Request{Engine: "game", Priority: Hold, Pinned: true}))
+			joined := make(chan string, 2)
+			shareQueued = func(engine, card string) {
+				if engine == "second" && card == "gpu0" {
+					for _, q := range bs[0].Status().Waiting {
+						if q.Engine == engine {
+							if _, err := bs[0].Queue(q.ID, action, "foreground"); err != nil {
+								t.Error(err)
+							}
+						}
+					}
+				}
+				if card == "gpu1" {
+					joined <- engine
+				}
+			}
+			t.Cleanup(func() { shareQueued = nil })
+			start := func(name string) chan gangResult {
+				ch := acquireAll(bs, Request{Engine: name, Priority: Interactive, Wait: time.Second})
+				select {
+				case got := <-joined:
+					if got != name {
+						t.Fatalf("joined %s, want %s", got, name)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("did not join both queues")
+				}
+				return ch
+			}
+			first := start("first")
+			second := start("second")
+			tickAll(bs)
+			for _, b := range bs {
+				if order := queueOrder(b); !slices.Equal(order, []string{"second", "first"}) {
+					t.Errorf("%s: order %v", b.cfg.Card, order)
+				}
+			}
+			game.Release()
+			tickAll(bs)
+			for _, ch := range []chan gangResult{second, first} {
+				got := <-ch
+				if got.err != nil || len(got.ls) != 2 {
+					t.Errorf("got %d shares, %v", len(got.ls), got.err)
+				}
+				for _, l := range got.ls {
+					l.Release()
+				}
+				tickAll(bs)
+			}
+		})
+	}
 }
 
 // The operator reorders the queue: a bump puts a waiter first in its class,
@@ -106,4 +167,41 @@ func TestQueueOverride(t *testing.T) {
 	pending(t, bb)
 	l.Release()
 	must(t, bb)
+}
+
+// The whole-card job keeps a smaller one waiting. A queue change can put
+// the smaller job first when it already fits, without another driver poll.
+func TestQueueChangeStartsFittingWaiter(t *testing.T) {
+	for _, action := range []QueueAction{QueueBump, QueuePrio} {
+		t.Run(string(action), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cards := node(t, "gpu0", "gpu1")
+				if action == QueueBump {
+					cards = cards[:1]
+				}
+				first, last := cards[0], cards[len(cards)-1]
+				game := must(t, acquire(first, Request{Engine: "game", Priority: Foreground, Needs: 12 * GiB, Pinned: true}))
+				big := acquire(first, Request{Engine: "big", Priority: Interactive})
+				synctest.Wait()
+				small := acquireAll(cards, Request{Engine: "small", Priority: Interactive, Needs: 4 * GiB, Wait: time.Second})
+				synctest.Wait()
+				if got := queueOrder(first); !slices.Equal(got, []string{"big", "small"}) {
+					t.Fatalf("before override: %v", got)
+				}
+				if _, err := last.Queue(waiterID(t, last, "small"), action, "foreground"); err != nil {
+					t.Fatal(err)
+				}
+				r := <-small
+				if r.err != nil || len(r.ls) != len(cards) {
+					t.Errorf("new head did not start: %v", r.err)
+				}
+				for _, l := range r.ls {
+					l.Release()
+				}
+				game.Release()
+				first.Tick(t.Context())
+				must(t, big).Release()
+			})
+		})
+	}
 }
