@@ -1028,14 +1028,21 @@ reloaded.
   for it again: a lease granted into that space holds the take-back until it lets
   go. A refusal that says the memory is still in use leaves it lent, and the ask
   goes out again on a later tick, no more than once a second.
+  If a larger request arrives in the meantime, Berth first tries another
+  eligible lender. When the previous return has room to finish, the new
+  request can wait for it up to `--release-grace` from queue entry. Once the
+  ticket is returned, Berth asks for the new shortfall. A request that fits
+  now can still start immediately.
 
 - **The way back.** A lend is not a sleep. The holder stays active and drainable,
   and a lend the engine refuses, or one the card has not confirmed within
   `--release-grace` (30 s), falls through to the park or drain that would have run
-  anyway. A drain or a release of the holder drops the lend. The engine is
-  stopping, and the borrower may still hold that memory, so Berth does not ask
-  for it back. A borrower that gives up waiting hands the memory back, so the
-  next waiter may have it. A lend the engine did not answer in time (its `503`)
+  anyway. During a drain Berth keeps the confirmed ticket, counts the holder's
+  full budget and defers the take-back. If the runner refuses the drain, the
+  usual room check applies again. Releasing the lease or admitting the holder
+  to park ends the loan. A borrower that gives up waiting hands the memory
+  back, so the next waiter may have it.
+  A lend the engine did not answer in time (its `503`)
   counts as refused for that waiter. The engine may still give that memory, and
   the wrapper watches for it: it reads the engine's ledger at `GET /vram/state`
   for 30 s and takes back, at once, any lend that lands. The wrapper

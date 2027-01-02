@@ -161,6 +161,49 @@ func TestSizedWaiterIsGrantedByALend(t *testing.T) {
 	}
 }
 
+// The chat model currently uses only 1 GiB of its 8 GiB lease. The
+// driver's free reading includes the rest of its budget, so it can look
+// large enough even before the embedder has returned any memory.
+func TestLendWaitsForRoomBesideAnotherLease(t *testing.T) {
+	tree := lendTree(100, 101, 200, 201)
+	tree.Starts[300], tree.Parents[300] = 30, 1
+	b, c, _ := setup(t, tree)
+	chat := must(t, acquire(b, Request{Engine: "chat", Priority: Interactive, Needs: 8 * GiB}))
+	defer chat.Release()
+	chat.Attach(300)
+	embed := must(t, acquire(b, Request{Engine: "embed", Priority: Batch, Needs: 8 * GiB, Lend: true}))
+	defer embed.Release()
+	embed.Attach(100)
+	peer := gpu.Proc{PID: 300, Name: "chat", Used: GiB}
+	lender := gpu.Proc{PID: 101, Name: "embed", Used: 8 * GiB}
+	c.set(peer, lender)
+	b.Tick(t.Context())
+
+	w := acquire(b, Request{Engine: "image", Priority: Foreground, Needs: 12 * GiB})
+	if got := takeLend(t, embed); got.MiB != 4096 || got.FreeMiB != 15*1024 {
+		t.Fatalf("unexpected shortfall: %+v", got)
+	}
+	embed.Lent("t1", 4*GiB)
+	b.Tick(t.Context()) // still 15 GiB physically free, only 8 GiB available
+	if chatDrained(embed) {
+		t.Fatal("embedder drained before the lend grace elapsed")
+	}
+	if len(b.Status().Waiting) != 1 {
+		t.Fatal("borrower did not wait for the lend")
+	}
+
+	lender.Used = 4 * GiB
+	c.set(peer, lender)
+	b.Tick(t.Context())
+	image := must(t, w)
+	image.Release()
+	b.Tick(t.Context())
+	if ask := takeReturn(t, embed); ask.ID != "t1" {
+		t.Fatalf("return = %+v", ask)
+	}
+	embed.Returned("t1")
+}
+
 // A whole-card holder counts what the card can hand out, not its total: the
 // baseline (a display, a driver's own memory) was never the holder's. Counted
 // at the total, the baseline sat inside the holder and was taken off the card
@@ -354,6 +397,49 @@ func TestALendNeverAnsweredFallsBackAfterTheCallWindow(t *testing.T) {
 	}
 }
 
+// Another holder can leave and make room without the lend. The job
+// starts and finishes while the lender still has an ask or an answer
+// that the card has not confirmed.
+func TestLendOutlivesItsBorrower(t *testing.T) {
+	for _, phase := range []string{"before pickup", "before answer", "before confirmation"} {
+		t.Run(phase, func(t *testing.T) {
+			b, c, _ := setup(t, lendTree(100, 101, 200, 201))
+			holder := must(t, acquire(b, Request{Engine: "strata", Needs: 12 * GiB, Lend: true}))
+			holder.Attach(100)
+			c.set(gpu.Proc{PID: 101, Name: "strata", Used: 12 * GiB})
+			b.Tick(t.Context())
+			other := must(t, acquire(b, Request{Engine: "spare", Priority: Foreground, Needs: 8 * GiB, Pinned: true}))
+			job := acquireW(b, Request{Engine: "job", Priority: Foreground, Needs: 8 * GiB})
+			if why := firstReason(t, job); !strings.Contains(why, "waiting for strata to lend") {
+				t.Fatalf("wait reason = %q, want a lend", why)
+			}
+			if phase != "before pickup" {
+				takeLend(t, holder)
+			}
+			other.Release()
+			b.Tick(t.Context())
+			borrower := must(t, job.ch)
+			if phase == "before confirmation" {
+				holder.Lent("ticket", 4*GiB)
+			}
+			borrower.Release()
+			if phase == "before pickup" {
+				if ask := holder.TakeLend(); ask != nil {
+					t.Fatalf("lend request after the borrower finished: %+v", ask)
+				}
+				return
+			}
+			if phase == "before answer" {
+				holder.Lent("ticket", 4*GiB)
+			}
+			b.Tick(t.Context())
+			if got := holder.TakeReturn(); got == nil || got.ID != "ticket" {
+				t.Fatalf("return after the borrower finished = %+v, want ticket", got)
+			}
+		})
+	}
+}
+
 // The take-back waits for the borrower's memory to be gone (rule 2), a
 // refusal to retry keeps the memory lent and asks again on a later tick, and
 // a completed take-back makes the whole card countable again.
@@ -390,7 +476,7 @@ func TestLendReturnsWhenTheBorrowerIsGone(t *testing.T) {
 	// The engine refuses: the memory is still in use. It stays lent, so a
 	// waiter may still be granted that space, and the ask comes again once
 	// the retry window passes.
-	holder.ReturnFailed("the lent memory is still in use", true)
+	holder.ReturnFailed("t1", "the lent memory is still in use", true)
 	b.nowFn = func() time.Time { return time.Now().Add(2 * time.Second) }
 	b.Tick(context.Background())
 	if got, want := takeReturn(t, holder), (ReturnAsk{ID: "t1"}); got != want {
@@ -399,7 +485,7 @@ func TestLendReturnsWhenTheBorrowerIsGone(t *testing.T) {
 
 	// The engine takes it back: the whole card counts again, so the next
 	// sized waiter has to be lent to afresh.
-	holder.Returned()
+	holder.Returned("t1")
 	if got := event(t, b, proto.EvReturned); got.Bytes != 4<<30 ||
 		got.Detail != "strata took back the 4096 MiB it lent" {
 		t.Fatalf("returned event = %+v", got)
@@ -408,6 +494,75 @@ func TestLendReturnsWhenTheBorrowerIsGone(t *testing.T) {
 	pending(t, next)
 	if got, want := takeLend(t, holder), (LendAsk{MiB: 4096, FreeMiB: 6144, GPU: ""}); got != want {
 		t.Fatalf("next lend ask = %+v, want %+v", got, want)
+	}
+}
+
+// A lender that said "still in use" may take its memory back on the
+// next retry. Let that finish before asking it for a larger lend.
+func TestLargerBorrowerWaitsForABusyReturn(t *testing.T) {
+	for _, arrival := range []string{"before", "due", "sent", "unanswered"} {
+		t.Run(arrival, func(t *testing.T) {
+			b, c, _ := setup(t, lendTree(100, 101, 200, 201))
+			clock := newMinClock(turnBase)
+			b.nowFn = clock.now
+			holder := serving(t, b, c, "strata", 100, 101, 22*GiB)
+			first := acquire(b, Request{Engine: "ninfer", Priority: Foreground, Needs: 4 * GiB})
+			takeLend(t, holder)
+			holder.Lent("old", 4*GiB)
+			c.set(gpu.Proc{PID: 101, Name: "strata", Used: 18 * GiB})
+			b.Tick(t.Context())
+			granted(t, b, "ninfer", first).Release()
+			takeReturn(t, holder)
+			holder.ReturnFailed("old", "still in use", true)
+
+			due := turnBase.Add(returnRetry)
+			if arrival == "before" {
+				clock.set(due.Add(-time.Nanosecond))
+			} else {
+				clock.set(due)
+			}
+			if arrival == "sent" {
+				b.Tick(t.Context())
+			}
+			next := acquireW(b, Request{Engine: "image", Priority: Foreground, Needs: 6 * GiB})
+			why := firstReason(t, next)
+			if got := statusOf(t, b, "strata").State; got != "active" {
+				t.Fatalf("lender is %s during the return retry, want active (wait: %s)", got, why)
+			}
+			if !strings.Contains(why, "finish its last lend") {
+				t.Fatal(why)
+			}
+			if arrival == "before" && holder.TakeReturn() != nil {
+				t.Fatal("the busy return was retried too early")
+			}
+			clock.set(due)
+			b.Tick(t.Context())
+			if got := holder.TakeReturn(); got == nil || got.ID != "old" {
+				t.Fatalf("retry = %+v, want old", got)
+			}
+			if arrival == "unanswered" {
+				// Even a runner that keeps retrying cannot hold up a new
+				// model forever. The grace is measured from its arrival.
+				clock.set(due.Add(b.cfg.ReleaseGrace + time.Nanosecond))
+				b.Tick(t.Context())
+				drained(t, holder)
+				if _, err := b.Queue(waiterID(t, b, "image"), QueueDrop, ""); err != nil {
+					t.Fatal(err)
+				}
+				if r := <-next.ch; r.err == nil {
+					t.Fatal("the dropped waiter was granted")
+				}
+				return
+			}
+			holder.Returned("old")
+			if got := takeLend(t, holder); got.MiB != 6144 {
+				t.Fatalf("second lend = %+v, want 6144 MiB", got)
+			}
+			holder.Lent("new", 6*GiB)
+			c.set(gpu.Proc{PID: 101, Name: "strata", Used: 16 * GiB})
+			b.Tick(t.Context())
+			granted(t, b, "image", next.ch)
+		})
 	}
 }
 
@@ -439,6 +594,90 @@ func TestGiveUpReturnsAnOpenLend(t *testing.T) {
 	}
 	if got, want := takeReturn(t, holder), (ReturnAsk{ID: "t1"}); got != want {
 		t.Fatalf("return ask = %+v, want %+v", got, want)
+	}
+}
+
+// Once the runner takes a lend ask the engine may still answer, even
+// after the borrower leaves. Return every ticket, also when two borrowers
+// give up inside the retry window for a single ticket.
+func TestGiveUpReturnsEachLend(t *testing.T) {
+	for _, timing := range []string{"before the answer", "after the answer"} {
+		t.Run(timing, func(t *testing.T) {
+			b, c, _ := setup(t, lendTree(100, 101, 200, 201))
+			b.nowFn = func() time.Time { return turnBase }
+			holder := serving(t, b, c, "strata", 100, 101, 22*GiB)
+			for _, id := range []string{"first", "second"} {
+				ctx, cancel := context.WithCancel(t.Context())
+				ch := make(chan error, 1)
+				go func() {
+					_, err := b.Acquire(ctx, Request{Engine: "voice", Priority: Foreground, Needs: 4 * GiB}, nil)
+					ch <- err
+				}()
+				takeLend(t, holder)
+				if timing == "after the answer" {
+					holder.Lent(id, 4*GiB)
+				}
+				cancel()
+				if err := <-ch; err == nil {
+					t.Fatal("the borrower was granted")
+				}
+				if timing == "before the answer" {
+					holder.Lent(id, 4*GiB)
+				}
+				if ask := holder.TakeReturn(); ask == nil || ask.ID != id {
+					t.Fatalf("take-back = %+v, want ticket %s", ask, id)
+				}
+				holder.Returned(id)
+			}
+		})
+	}
+}
+
+// The engine answers one call at a time. A refusal that comes after
+// the first waiter left must not be charged to the second one.
+func TestLateLendRefusalDoesNotDrainForTheNextWaiter(t *testing.T) {
+	b, c, _ := setup(t, lendTree(100, 101, 200, 201))
+	holder := serving(t, b, c, "strata", 100, 101, 22*GiB)
+	for _, name := range []string{"first", "second"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		_, err := b.Acquire(ctx, Request{Engine: name, Priority: Foreground, Needs: 4 * GiB}, func(string) {
+			if ctx.Err() != nil {
+				return
+			}
+			if name == "second" {
+				if ask := holder.TakeLend(); ask != nil {
+					t.Fatalf("two calls in flight: %+v", ask)
+				}
+				holder.LendFailed("first call refused")
+			}
+			takeLend(t, holder)
+			cancel()
+		})
+		cancel()
+		if err == nil {
+			t.Fatalf("%s was granted", name)
+		}
+	}
+}
+
+// A queued wake can leave through Release without an Acquire giving up.
+// If the lender shrinks only after the wake is freed, there will be no
+// second freed event to give the ticket back.
+func TestReleasedWakeGivesBackItsLend(t *testing.T) {
+	b, c, _ := parkSetup(t, lendTree(100, 101, 200, 201), 32*GiB, 0)
+	voice := warmLease(t, b, c, "voice", 8*GiB, 200, 201)
+	holder := serving(t, b, c, "strata", 100, 101, 22*GiB)
+	if err := b.Resume("voice", true); err != nil {
+		t.Fatal(err)
+	}
+	takeLend(t, holder)
+	voice.Release()
+	b.Tick(t.Context())
+	holder.Lent("t1", 8*GiB)
+	c.set(gpu.Proc{PID: 101, Name: "strata", Used: 14 * GiB})
+	b.Tick(t.Context())
+	if ask := holder.TakeReturn(); ask == nil || ask.ID != "t1" {
+		t.Fatalf("take-back = %+v, want the released wake's ticket", ask)
 	}
 }
 
@@ -508,6 +747,73 @@ func TestLentMoreThanTheBudgetCountsTheReading(t *testing.T) {
 	b.mu.Unlock()
 	if got != 6*GiB {
 		t.Fatalf("budget = %d MiB, want 6144: the driver's reading", got/gpu.MiB)
+	}
+}
+
+// A drain can be refused. Wait for both the borrower's memory to leave
+// and the lender to keep serving before asking it to take the lend back.
+func TestConfirmedLendWaitsForTheDrainOutcome(t *testing.T) {
+	for _, how := range []string{"scheduler", "stop", "park"} {
+		t.Run(how, func(t *testing.T) {
+			b, c, _ := parkSetup(t, lendTree(100, 101, 200, 201), 64*GiB, 0)
+			holder := serving(t, b, c, "strata", 100, 101, 22*GiB)
+			w := acquire(b, Request{Engine: "ninfer", Priority: Foreground, Needs: 4 * GiB})
+			takeLend(t, holder)
+			holder.Lent("t1", 4*GiB)
+			engine := gpu.Proc{PID: 101, Name: "strata", Used: 18 * GiB}
+			c.set(engine)
+			b.Tick(t.Context())
+			borrower := granted(t, b, "ninfer", w)
+
+			borrower.Attach(200)
+			c.set(engine, gpu.Proc{PID: 201, Name: "ninfer", Used: 4 * GiB})
+			b.Tick(t.Context())
+			// Only a scheduler drain allows parking. An explicit stop must exit.
+			if how != "stop" {
+				game := acquire(b, Request{Engine: "game", Priority: Foreground})
+				drained(t, holder)
+				if _, err := b.Queue(waiterID(t, b, "game"), QueueDrop, ""); err != nil {
+					t.Fatal(err)
+				}
+				if r := <-game; r.err == nil {
+					t.Fatal("the dropped waiter was granted")
+				}
+			} else {
+				if _, err := b.Stop("strata"); err != nil {
+					t.Fatal(err)
+				}
+				drained(t, holder)
+			}
+			if how == "park" {
+				if ok, why := holder.Park(); !ok {
+					t.Fatal(why)
+				}
+			}
+			borrower.Release()
+			c.set(engine)
+			b.Tick(t.Context())
+			if got := holder.TakeReturn(); got != nil {
+				t.Fatalf("take-back during drain = %+v", got)
+			}
+			if how == "park" {
+				holder.Parked()
+				c.set()
+				b.Tick(t.Context())
+				if holder.l.state != parked || holder.l.lend != lendNone {
+					t.Fatal("a parked engine kept the lend")
+				}
+				return
+			}
+			holder.DrainRefused("still serving")
+			b.Tick(t.Context())
+			if got := holder.TakeReturn(); got == nil || got.ID != "t1" {
+				t.Fatalf("take-back after refusal = %+v, want t1", got)
+			}
+			holder.Returned("t1")
+			if got := event(t, b, proto.EvReturned); got.Bytes != 4*GiB {
+				t.Fatalf("returned event = %+v", got)
+			}
+		})
 	}
 }
 
@@ -604,5 +910,56 @@ func TestReattachWithoutALendCountsTheWholeBudget(t *testing.T) {
 	b.mu.Unlock()
 	if got != 20*GiB {
 		t.Fatalf("holder budget = %d MiB, want 20480: its whole budget with no lend", got/gpu.MiB)
+	}
+}
+
+// A return already counts against the holder again. Retrying the same
+// ticket needs no extra room, even when the holder takes the whole card.
+func TestRetryReservesTheReturnOnce(t *testing.T) {
+	b, _, _ := setup(t, lendTree(100, 101, 200, 201))
+	clk := newMinClock(turnBase)
+	b.nowFn = clk.now
+	b.Tick(t.Context())
+	h, err := b.Reattach(Request{Engine: "strata", Lend: true, LendID: "t1", LentBytes: 4 * GiB}, 100, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Tick(t.Context())
+	if ask := h.TakeReturn(); ask == nil || ask.ID != "t1" {
+		t.Fatalf("first take-back = %+v", ask)
+	}
+	clk.set(turnBase.Add(returnRetry - time.Nanosecond))
+	b.Tick(t.Context())
+	if ask := h.TakeReturn(); ask != nil {
+		t.Fatalf("asked too early: %+v", ask)
+	}
+	clk.set(turnBase.Add(returnRetry))
+	b.Tick(t.Context())
+	if ask := h.TakeReturn(); ask == nil || ask.ID != "t1" {
+		t.Fatalf("retry = %+v, want t1", ask)
+	}
+}
+
+// Two asks for a ticket can get two answers. The later one can reach
+// berthd while a different ticket is already on its way back.
+func TestLateReturnAnswerLeavesTheNextTicketOpen(t *testing.T) {
+	b, _, _ := setup(t, lendTree(100, 101, 200, 201))
+	h, err := b.Reattach(Request{Engine: "strata", Lend: true, LendID: "current", LentBytes: 4 * GiB}, 100, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Tick(t.Context())
+	if ask := h.TakeReturn(); ask == nil || ask.ID != "current" {
+		t.Fatalf("take-back = %+v", ask)
+	}
+	h.Returned("old")
+	h.ReturnFailed("old", "busy", true)
+	h.ReturnFailed("old", "failed", false)
+	if h.l.lend != returning || h.l.lentID != "current" {
+		t.Fatalf("after a late answer: state %v ticket %q", h.l.lend, h.l.lentID)
+	}
+	h.Returned("current")
+	if h.l.lend != lendNone {
+		t.Fatal("the current ticket did not close")
 	}
 }

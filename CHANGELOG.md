@@ -24,6 +24,9 @@ has a matching GitHub release whose body comes from its section below.
   empty answer. (#382)
 - `berth stop --wait` reports a refused drain and exits 1 when the model keeps its lease.
 - `berth stop --wait` now waits for every card of a split model and reports the lease stuck if any share is stuck.
+- A canceled borrower gives back its lend even if the engine answers later. Berth keeps
+  confirmed tickets until a drain decision, counts each take-back once and can wait for
+  an earlier return before stopping a model for a larger borrower.
 - `berth stop` now stops a running engine that supports parking instead of leaving it in RAM.
 - A parked engine keeps its RAM accounting during a stop and can still be resumed if the
   runner refuses the drain.

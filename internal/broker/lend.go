@@ -20,8 +20,8 @@ import (
 )
 
 // lendState is a lease's place in the lend half of its state machine. The
-// lease state stays active throughout: a lending engine serves, and can be
-// drained like any other.
+// engine serves while lending. A drain suspends a confirmed lend until
+// the runner either refuses the drain or gives up the card.
 type lendState int
 
 const (
@@ -89,10 +89,16 @@ func (l *Lease) Lent(id string, bytes uint64) {
 	b := l.b
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if l.l.lend != lending || l.l.lentTo == nil {
+	if l.l.lend != lending {
 		return
 	}
 	l.l.lentID, l.l.lentBytes, l.l.lentRead, l.l.lentAt = id, bytes, b.reads.Load(), b.now()
+	if l.l.lentTo == nil {
+		// The borrower gave up while the runner was asking the engine.
+		// No card read has credited this ticket, so it can go straight back.
+		b.wantReturn(l.l, nil, l.l.lentAt)
+		return
+	}
 	b.log.Info("engine lent", "lease", l.l.id, "engine", l.l.engine, "mib", bytes/gpu.MiB,
 		"to", l.l.lentTo.engine, "ticket", id, "waiting", "a card read that shows the memory free")
 }
@@ -113,13 +119,19 @@ func (l *Lease) LendFailed(why string) {
 	b.schedule(b.now()) // the waiter takes the drain or park ladder now
 }
 
+// returningTicket keeps a late reply to a retried take-back from
+// settling a different ticket. Accept an untagged reply as before.
+func (h *lease) returningTicket(id string) bool {
+	return h.lend == returning && (id == "" || h.lentID == id)
+}
+
 // Returned records that the engine took its memory back: the holder's budget
 // is whole again, and the card may promise that space to someone else.
-func (l *Lease) Returned() {
+func (l *Lease) Returned(ticket string) {
 	b := l.b
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if l.l.lend != returning {
+	if !l.l.returningTicket(ticket) {
 		return
 	}
 	gave := l.l.lentBytes
@@ -134,11 +146,11 @@ func (l *Lease) Returned() {
 // is still lending and Berth asks again on a later tick; without it the holder
 // stops counting the memory as given, and the re-attach's ledger read
 // (lend.Open) is what reconciles the two.
-func (l *Lease) ReturnFailed(why string, retry bool) {
+func (l *Lease) ReturnFailed(ticket, why string, retry bool) {
 	b := l.b
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if l.l.lend != returning {
+	if !l.l.returningTicket(ticket) {
 		return
 	}
 	gave := l.l.lentBytes
@@ -171,38 +183,44 @@ func (b *Broker) lendRoom(w *lease, budget cardBudget, drainable []*lease, now t
 		return "", false // the fits-now branch answered already
 	}
 	for _, h := range drainable {
-		if h.lentTo != w {
+		if h.lend != lending || h.lentTo != w {
 			continue
 		}
-		switch h.lend {
-		case lending:
-			if why := b.lendOverdue(h, now); why != "" {
-				// Rule 4: a lend that never freed the memory falls back.
-				b.failLend(h, why)
-				return "", false
-			}
-			return lendWhy(h, w, short), true
-		case returning:
-			// The memory was given to this waiter and the take-back is open
-			// on it; it is coming back, so the waiter waits.
-			return lendWhy(h, w, short), true
+		if why := b.lendOverdue(h, now); why != "" {
+			// Rule 4: a lend that never freed the memory falls back.
+			b.failLend(h, why)
+			return "", false
 		}
+		return lendWhy(h, w, short), true
 	}
+	var finishing *lease
 	for _, h := range drainable {
-		if h.lend == lent && h.lentTo == nil {
-			// The last borrower is gone and its take-back waits on the room:
-			// this waiter is a better reason to take it back now.
-			b.wantReturn(h, nil, w, now)
-			if now.Sub(h.lendRetry) >= returnRetry {
-				return lendWhy(h, w, short), true
-			}
+		if h.lend == lending && h.lentTo == nil && b.lendOverdue(h, now) != "" {
+			// The last borrower's call expired between ticks.
+			clearLendState(h)
+		}
+		if !h.lendCap || h.noLend == w || b.budget(h) < short {
 			continue
 		}
-		if h.lend != lendNone || !h.lendCap || h.noLend == w || b.budget(h) < short {
+		if h.lend != lendNone {
+			// Prefer another holder that can lend now. A previous return
+			// can finish only if its room is available or already reserved.
+			if finishing == nil && h.lentTo == nil &&
+				(h.lend == lending || h.lend == returning || h.lend == lent && b.retirable(h.lentBytes, nil)) {
+				finishing = h
+			}
 			continue
 		}
 		b.askLend(h, w, short, now)
 		return lendWhy(h, w, short), true
+	}
+	// The old ticket has no borrower. Keep it eligible for retries and
+	// give the new request at most one release grace from arrival (rule 4).
+	if finishing != nil && (finishing.lend == lending || now.Sub(w.arrived) <= b.cfg.ReleaseGrace) {
+		if finishing.lend == lent {
+			b.wantReturn(finishing, nil, now)
+		}
+		return fmt.Sprintf("waiting for %s to finish its last lend", finishing.engine), true
 	}
 	return "", false
 }
@@ -234,6 +252,11 @@ func (b *Broker) askLend(h, w *lease, short uint64, now time.Time) {
 // through lend.Open).
 func (b *Broker) failLend(h *lease, why string) {
 	w := h.lentTo
+	if w == nil {
+		// The original borrower has gone. A failed call left no ticket.
+		clearLendState(h)
+		return
+	}
 	id, gave := h.lentID, h.lentBytes
 	h.noLend = w
 	clearLendState(h)
@@ -265,9 +288,9 @@ func (b *Broker) clearLend(h *lease, why string) {
 		Detail: fmt.Sprintf("%s gives up its lend of %d MiB: %s", h.engine, gave/gpu.MiB, why)})
 }
 
-// dropLend gives up the lends made for a waiter that left the queue without a
-// grant: the holder's take-back is wanted again, and the waiter forgotten, so
-// the next waiter may be lent that memory instead.
+// dropLend ends a borrow when the waiter withdraws or its lease frees
+// the card. Another holder may have made room for the borrower while
+// the lend was still in flight. Called with b.mu held.
 func (b *Broker) dropLend(w *lease, why string) {
 	for _, h := range b.leases {
 		if h.lend == lendNone || h.lentTo != w {
@@ -275,45 +298,49 @@ func (b *Broker) dropLend(w *lease, why string) {
 		}
 		h.noLend = nil
 		if h.lentID == "" {
-			// Nothing was given, and the answer to that ask is worthless
-			// now: the holder is whole, and the next waiter asks again.
-			b.clearLend(h, w.engine+" "+why)
+			if h.lendAsk != nil {
+				// The runner has not taken the ask. Withdraw it.
+				b.clearLend(h, w.engine+" "+why)
+			} else {
+				// The engine may still give the memory. Keep the call
+				// open for its answer or the usual timeout.
+				h.lentTo = nil
+			}
 			continue
 		}
 		// The engine gave (or may yet give) the memory: it is owed back.
-		b.wantReturn(h, w, nil, b.now())
-		b.log.Info("lend given up", "lease", h.id, "engine", h.engine, "mib", h.lentBytes/gpu.MiB, "to", w.engine, "why", why)
+		b.wantReturn(h, w, b.now())
+		b.log.Info("lend no longer needed", "lease", h.id, "engine", h.engine, "mib", h.lentBytes/gpu.MiB, "to", w.engine, "why", why)
 	}
 }
 
-// lendFreed is a lease's freed event seen from any holder that lent to it: the
-// card shows its memory gone, so each of them may take its own back now
-// (rule 2). Called with b.mu held, from Tick and from the immediate frees.
-func (b *Broker) lendFreed(w *lease) {
-	for _, h := range b.leases {
-		if h != w && h.lend == lent && h.lentTo == w {
-			b.wantReturn(h, w, nil, b.now())
-		}
-	}
-}
-
-// wantReturn marks that a holder should take its lent memory back, naming the
-// lease it is coming back for (next, nil = nobody) and the lease that is
-// leaving the card (gone, whose own claim is not counted against the room). The
+// wantReturn forgets the departing borrower. Its claim no longer counts
+// against the room even if it is still in the lease table. The return
 // ask goes out when the card has room for the memory again: a lease granted
 // into that space holds the take-back until it lets go, and the engine is asked
 // again on a later tick. A holder whose lend is still unconfirmed is included:
 // its ticket is owed back as soon as the engine answered.
-func (b *Broker) wantReturn(h *lease, gone, next *lease, now time.Time) {
+func (b *Broker) wantReturn(h, gone *lease, now time.Time) {
 	if h.lend == lendNone {
 		return
 	}
-	h.lentTo = next
+	h.lentTo = nil
+	if h.lend == lent && h.state != active {
+		// Remember the borrower leaving, but never ask a stopping engine
+		// to grow. A refused drain lets lendTick check the room again.
+		return
+	}
 	// A confirmed lend stopped counting against the card, so the room has to
 	// be there before the memory moves back: a lease granted into that space
 	// holds the take-back until it lets go. An unconfirmed lend never counted,
 	// so its ticket is owed back with no room to check.
-	if h.lentID == "" || (h.lend != lending && !b.retirable(h.lentBytes, gone)) {
+	give := h.lentBytes
+	if h.lend == returning {
+		// The first ask restored the holder's full budget. Count that
+		// reservation once when checking room for a retry.
+		give = 0
+	}
+	if h.lentID == "" || (h.lend != lending && !b.retirable(give, gone)) {
 		return // nothing to return, or the room is taken: the tick asks again
 	}
 	if !h.lendRetry.IsZero() && now.Sub(h.lendRetry) < returnRetry {
@@ -332,6 +359,17 @@ func (b *Broker) askReturn(h *lease, id string) {
 	}
 }
 
+// The driver's free reading can include space still promised to other
+// leases. Count those budgets in full. Only the lender can shrink to
+// its measured use, and the borrower is the request being checked.
+func (b *Broker) lendFits(h, w *lease) bool {
+	if sat(b.snap.Free, b.cfg.Reserve) < w.needs {
+		return false
+	}
+	others := sat(b.heldWith(0, w), b.budget(h))
+	return sat(b.ceiling(), others+h.used()) >= w.needs
+}
+
 // lendTick watches the waits a lend can sit in: the card read that confirms
 // the memory the engine gave (rule 1), the release grace after which a lend
 // that never landed falls back to a drain (rule 4), and a take-back that is
@@ -340,10 +378,7 @@ func (b *Broker) lendTick(key string, h *lease, now time.Time, read uint64) {
 	switch h.lend {
 	case lending:
 		w := h.lentTo
-		if w == nil {
-			return
-		}
-		if h.lentID != "" && read > h.lentRead && sat(b.snap.Free, b.cfg.Reserve) >= w.needs {
+		if w != nil && h.lentID != "" && read > h.lentRead && b.lendFits(h, w) {
 			h.lend = lent
 			// The driver shows the waiter's room free (rule 1), so the books
 			// follow it: an engine that gave a little less than asked, with
@@ -362,11 +397,11 @@ func (b *Broker) lendTick(key string, h *lease, now time.Time, read uint64) {
 		// An ask that never reached the runner, or a refusal to retry, is due
 		// another one once the window passes.
 		if h.returnAsk == nil && !h.lendRetry.IsZero() && now.Sub(h.lendRetry) >= returnRetry {
-			b.wantReturn(h, nil, h.lentTo, now)
+			b.wantReturn(h, nil, now)
 		}
 	case lent:
 		if h.lentTo == nil {
-			b.wantReturn(h, nil, nil, now)
+			b.wantReturn(h, nil, now)
 		}
 	}
 }
@@ -397,6 +432,7 @@ func (b *Broker) lendOverdue(h *lease, now time.Time) string {
 func clearLendState(h *lease) {
 	h.lend, h.lentID, h.lentBytes, h.lentRead, h.lendAsked, h.lentAt = lendNone, "", 0, 0, time.Time{}, time.Time{}
 	h.lentTo, h.lendAsk, h.returnAsk = nil, nil, nil
+	h.lendRetry = time.Time{} // the next ticket is not a retry of this one
 }
 
 // heldWith is what the card would count with give bytes back in their holder's

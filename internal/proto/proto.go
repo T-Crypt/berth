@@ -265,10 +265,11 @@ type Msg struct {
 	// carries the bytes to give on OpLend and what the engine gave on OpLent;
 	// Free is the card's driver free figure in MiB and GPU its PCI address,
 	// both for the engine's lend call; LendID is the engine's ticket, on
-	// OpLent, OpReturn, OpReturned, and OpReattach. Kind names a failed lend
-	// (TooBig, Busy, Pending, Unsupported), and Retry says a return the
-	// engine refused should be asked again; on OpRefused, Retry says a
-	// re-attach refused now can be granted later. On OpReattach, LendID names the
+	// OpLent, OpReturn, OpReturned, OpReturnFailed and OpReattach.
+	// Kind names a failed lend (TooBig, Busy, Pending, Unsupported),
+	// and Retry says a refused return should be asked again.
+	// Retry on OpRefused means a re-attach may be granted later.
+	// On OpReattach, LendID names the
 	// one lend the run still holds open and Lent is the bytes the engine
 	// gave with it, so the new daemon takes up the take-back where the old
 	// one stopped; Needs stays the lease's budget.

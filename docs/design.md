@@ -65,6 +65,8 @@ waiting ─▶ active ─┬─▶ draining ─▶ released ─▶ freed
 - A refused drain returns a running share to `active` and a parked share to `parked`. The runner
   has kept the model where it was. The scheduler retries after a pause (`lease.drain_refused`).
   A parked copy still counts toward the machine's RAM cap while the stop is in flight.
+  A draining lender keeps its confirmed ticket without taking memory back. If the drain is refused,
+  the usual room check applies again. A release or an admitted park drops the ticket.
 - A share that loads more than it may while asleep (a client reached the engine around Berth) goes back
   to `active` and is reported (`lease.unparked`), so the next drain parks it again.
 
