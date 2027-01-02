@@ -532,8 +532,12 @@ type GPU struct {
 	Total     uint64  `json:"total"`
 	Used      uint64  `json:"used"`
 	Free      uint64  `json:"free"`
+	Shareable uint64  `json:"shareable,omitempty"` // bytes left for a sized lease without draining another holder
 	Baseline  uint64  `json:"baseline"`
 	Age       float64 `json:"age_seconds"`
+	// LearnedFit lists engines whose measured size fits beside this
+	// card's holders. An older broker leaves the list empty.
+	LearnedFit []string `json:"learned_fit,omitempty"`
 	// UnobservedPIDs are same-user processes whose DRM fdinfo is inaccessible.
 	// Their unknown allocation remains in Baseline; absence is not a release.
 	UnobservedPIDs []int `json:"unobserved_pids,omitempty"`
@@ -642,6 +646,9 @@ type Lease struct {
 	Contested    uint64   `json:"contested,omitempty"`
 	Age          float64  `json:"age_seconds"`
 	Pinned       bool     `json:"pinned,omitempty"` // never drained: a hold, a claim, berth run --pinned
+	// DrainBytes is the lease budget that a completed drain could free.
+	// The broker still waits for the driver before granting the memory.
+	DrainBytes uint64 `json:"drain_bytes,omitempty"`
 	// Training is a berth train lease: it locks its card, and every other
 	// request there is refused while it holds or waits.
 	Training bool `json:"training,omitempty"`

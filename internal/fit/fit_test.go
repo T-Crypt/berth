@@ -97,7 +97,65 @@ func TestRankSplitEngineNeedsEveryCard(t *testing.T) {
 	})
 }
 
-// Paths rank running, resume, free, drain, blocked; engines on one path keep
+// A whole-card start can drain only the third replica's holder.
+// The first needs both GPUs, including the one with a foreground job.
+func TestRankWholeCardDrain(t *testing.T) {
+	engines := []*config.Engine{
+		{Name: "split", GPU: "gpu0,gpu1", Start: []string{"serve"}},
+		{Name: "next", GPU: "gpu2", Start: []string{"serve"}},
+		{Name: "spare", GPU: "gpu3", Start: []string{"serve"}},
+	}
+	st := &proto.Status{Leases: []proto.Lease{
+		{Card: "gpu1", Engine: "render", State: "active", Needs: 1 << 30, Priority: "foreground"},
+		{Card: "gpu2", Engine: "indexer", State: "active", Needs: 1 << 30, Priority: "batch", TurnS: 60},
+		{Card: "gpu3", Engine: "tagger", State: "active", Needs: 1 << 30, Priority: "batch"},
+	}}
+	for _, card := range []string{"gpu0", "gpu1", "gpu2", "gpu3"} {
+		free := uint64(7 << 30)
+		if card == "gpu0" {
+			free = 8 << 30
+		}
+		st.GPUs = append(st.GPUs, proto.GPU{Card: card, Scheduled: true, Total: 8 << 30, Free: free})
+	}
+	got := Rank(st, engines, nil)
+	if got[0].Engine != "spare" || got[0].Path != Drain || got[1].Path != Blocked || got[2].Path != Blocked {
+		t.Errorf("whole card: picked %s, paths %s/%s/%s", got[0].Engine, got[0].Path, got[1].Path, got[2].Path)
+	}
+	st.Leases[1].TurnS = 0
+	if first := Rank(st, engines, nil)[0]; first.Engine != "next" {
+		t.Errorf("after the turn: picked %s", first.Engine)
+	}
+	engines[0].NeedsMiB = config.MiBs{1024, 1024}
+	if first := Rank(st, engines, nil)[0]; first.Engine != "split" {
+		t.Errorf("a small model can share: picked %s", first.Engine)
+	}
+}
+
+// A background replica that leaves its priority unset runs at batch.
+// It cannot drain an interactive holder even for an ordinary chat.
+func TestRankUsesBackgroundPriority(t *testing.T) {
+	engines := []*config.Engine{
+		{Name: "first", GPU: "gpu0", Background: true, Start: []string{"serve"}},
+		{Name: "other", GPU: "gpu1", Background: true, Start: []string{"serve"}},
+	}
+	st := &proto.Status{
+		GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+		Leases: []proto.Lease{
+			{Card: "gpu0", Engine: "chat", State: "active", Priority: "interactive"},
+			{Card: "gpu1", Engine: "tagger", State: "active", Priority: "batch"},
+		},
+	}
+	got := Rank(st, engines, nil)
+	if got[0].Engine != "other" || got[1].Path != Blocked {
+		t.Errorf("implicit batch: picked %s, second path %s", got[0].Engine, got[1].Path)
+	}
+	engines[0].Background = false
+	if first := Rank(st, engines, nil)[0]; first.Engine != "first" {
+		t.Errorf("implicit interactive: picked %s", first.Engine)
+	}
+}
+
+// Paths rank running, resume, free, share, drain, blocked; ties keep
 // berth.toml's order. Starts come from the switch book by tier, unknown
 // where it has no samples.
 func TestRankOrdersByPath(t *testing.T) {
@@ -132,6 +190,61 @@ func TestRankOrdersByPath(t *testing.T) {
 		{"llama-swap", Running, "already on the card", swapcost.Hot, hot},
 		{"comfyui", Drain, "drains strata and llama-swap (dirk)", swapcost.Cold, contract.Duration{Seconds: 8, Source: contract.Measured}},
 	})
+}
+
+func TestRankSharesInCardOrder(t *testing.T) {
+	st := &proto.Status{
+		GPUs: []proto.GPU{
+			{Card: "gpu0", Scheduled: true, Shareable: 2 << 30},
+			{Card: "gpu1", Scheduled: true, Shareable: 6 << 30},
+		},
+		Leases: []proto.Lease{{Card: "gpu1", Engine: "render", State: "active", Pinned: true}},
+	}
+	e := &config.Engine{Name: "split", GPU: "gpu1,gpu0", NeedsMiB: config.MiBs{6144, 2048}}
+	path := func() Path { return Rank(st, []*config.Engine{e}, nil)[0].Path }
+	if got := path(); got != Share {
+		t.Fatalf("fits on both cards: %s", got)
+	}
+	st.GPUs[0].Shareable--
+	if got := path(); got != Blocked {
+		t.Fatalf("one byte short on the second card: %s", got)
+	}
+}
+
+// The 4 GiB share fits beside a pinned render on gpu1. Only the 2 GiB
+// share needs a drain, on gpu0. The config lists gpu1 first.
+func TestRankDrainsOnlyTheShortCard(t *testing.T) {
+	st := &proto.Status{
+		GPUs: []proto.GPU{
+			{Card: "gpu0", Scheduled: true, Total: 24 << 30, Shareable: 1 << 30},
+			{Card: "gpu1", Scheduled: true, Total: 24 << 30, Shareable: 4 << 30},
+		},
+		Leases: []proto.Lease{
+			{Card: "gpu0", Engine: "embed", State: "active", Needs: 23 << 30, DrainBytes: 23 << 30, Priority: "batch"},
+			{Card: "gpu1", Engine: "render", State: "active", Needs: 20 << 30, Pinned: true},
+		},
+	}
+	e := &config.Engine{Name: "split", GPU: "gpu1,gpu0", NeedsMiB: config.MiBs{4096, 2048}}
+	rank := func() Candidate { return Rank(st, []*config.Engine{e}, nil)[0] }
+	if got := rank(); got.Path != Drain || got.Why != "drains embed" {
+		t.Errorf("got %s (%s), want only embed drained", got.Path, got.Why)
+	}
+	st.Leases[0].TurnS = 15
+	if got := rank(); got.Path != Blocked {
+		t.Errorf("minimum turn: %s", got.Path)
+	}
+	st.Leases[0].TurnS = 0
+	e.Background = true
+	st.Leases[0].Priority = "interactive"
+	if got := rank(); got.Path != Blocked {
+		t.Errorf("background model would interrupt an interactive lease: %s", got.Path)
+	}
+	e.Background = false
+	st.Leases[0].Priority = "batch"
+	st.GPUs[1].Shareable--
+	if got := rank(); got.Path != Blocked || got.Why != "render holds the card" {
+		t.Errorf("one byte short beside render: %s (%s)", got.Path, got.Why)
+	}
 }
 
 // The card is free only when nothing holds, uses or waits for it and it

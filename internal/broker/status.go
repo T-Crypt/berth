@@ -61,6 +61,7 @@ func (b *Broker) Status() proto.Status {
 			APU: b.snap.APU, GTTTotal: b.snap.GTTTotal, GTTUsed: b.snap.GTTUsed,
 			Util: -1, Temp: -1, Power: -1, PowerLimit: -1, Fan: -1, ClockSM: -1, ClockMem: -1, PCIeGen: -1, PCIeWidth: -1}}
 	}
+	var projectDrains bool
 	for _, d := range devs {
 		g := proto.GPU{Index: d.Index, Name: d.Name, Total: d.Total, Used: d.Used, Free: d.Free, Age: now.Sub(b.snap.At).Seconds(),
 			APU: d.APU, GTTTotal: d.GTTTotal, GTTUsed: d.GTTUsed,
@@ -69,6 +70,23 @@ func (b *Broker) Status() proto.Status {
 		if d.Index == b.snap.Index {
 			g.Scheduled, g.Baseline, g.Cordoned = true, b.snap.Baseline(), b.cordoned
 			g.UnobservedPIDs = append([]int(nil), b.snap.Unobserved...)
+			// A holder can still grow into its lease. Use the same budget
+			// as a sized grant, including any driver free-memory limit.
+			if !b.snap.APU && b.probeErr == nil && b.cardState == "" && !b.cordoned {
+				ceiling, held := b.ceiling(), b.heldWith(0, nil)
+				g.Shareable = sat(ceiling, held)
+				// Adding a lease back to the available budget only works
+				// when the card is within budget and the driver agrees.
+				projectDrains = held <= ceiling
+				if b.snap.Guarded {
+					free := sat(b.snap.Free, b.cfg.Reserve)
+					projectDrains = projectDrains && free >= g.Shareable
+					g.Shareable = min(g.Shareable, free)
+				}
+				if len(b.leases) > 0 && len(b.queue) == 0 && g.Shareable > besideHeadroom {
+					g.LearnedFit = learnedFit(st.Footprints, ceiling, g.Shareable)
+				}
+			}
 			g.GTTBaseline = b.snap.GTTBaseline()
 		}
 		st.GPUs = append(st.GPUs, g)
@@ -89,6 +107,13 @@ func (b *Broker) Status() proto.Status {
 			Window:   l.window.String(),
 			Booking:  l.booking,
 			Training: l.training,
+		}
+		if projectDrains && l.state == active && !l.pinned && !l.coolingDown(now) {
+			pl.DrainBytes = b.budget(l)
+			if b.snap.Guarded {
+				// A reservation alone cannot increase driver-reported free VRAM.
+				pl.DrainBytes = min(pl.DrainBytes, pl.Used)
+			}
 		}
 		if l.state == parked {
 			pl.ParkedSince = parkedAge(l, now)

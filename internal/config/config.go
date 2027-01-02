@@ -199,6 +199,17 @@ type Engine struct {
 	FallbackModel string `toml:"fallback_model,omitempty" json:"fallback_model,omitempty" yaml:"fallback_model,omitempty"`
 }
 
+// RunPriority is the class the engine asks the broker for.
+func (e *Engine) RunPriority() string {
+	if e.Priority != "" {
+		return e.Priority
+	}
+	if e.Background {
+		return "batch"
+	}
+	return "interactive"
+}
+
 // Types are the engine readers that exist.
 var Types = []string{"llama-swap", "llamacpp", "ninfer", "strata", "ollama", "vllm", "sglang", "koboldcpp",
 	"tabbyapi", "localai", "lmstudio", "unsloth", "freetoken", "openai", "comfyui", "kokoro", "custom"}

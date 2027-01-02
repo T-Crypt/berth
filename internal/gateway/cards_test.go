@@ -18,6 +18,7 @@ import (
 	"github.com/T-Crypt/berth/internal/broker"
 	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/eventlog"
+	"github.com/T-Crypt/berth/internal/gpu"
 	"github.com/T-Crypt/berth/internal/node"
 	"github.com/T-Crypt/berth/internal/procs"
 	"github.com/T-Crypt/berth/internal/server"
@@ -60,6 +61,51 @@ func twoCards(t *testing.T) (string, *node.Node) {
 	return sock, n
 }
 
+// The same engine previously took 8 GiB on gpu0 and 3.5 GiB on gpu1.
+// The node's table keeps the first peak, but only gpu1 has the right
+// measurement to start it beside a pinned job with 4 GiB left.
+func TestResolveUsesTheCardsOwnPeak(t *testing.T) {
+	events, ids, seq, ledger := node.Shared()
+	var cards []*node.Card
+	for i, name := range []string{"gpu0", "gpu1"} {
+		d := &wakeCard{total: 24 << 30}
+		b := broker.New(broker.Config{Card: name, Events: events, IDs: ids, Seq: seq, Ledger: ledger, Log: slogDiscard()}, d, procs.Map{101: 100})
+		b.Tick(t.Context())
+		hold := func(engine string, needs uint64) *broker.Lease {
+			t.Helper()
+			l, err := b.Acquire(t.Context(), broker.Request{Engine: engine, Priority: broker.Foreground, Pinned: true, Needs: needs, Wait: time.Second}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}
+		previous := hold("second", 0)
+		previous.Attach(100)
+		d.set(gpu.Proc{PID: 101, Used: []uint64{8 << 30, 3584 << 20}[i]})
+		b.Tick(t.Context())
+		previous.Release()
+		d.set()
+		b.Tick(t.Context())
+		defer hold("render", 20<<30).Release()
+		cards = append(cards, &node.Card{Name: name, B: b})
+	}
+	n, err := node.New(events, ids, cards...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &Gateway{Socket: statusDaemon(t, n.Status()), Engines: []config.Engine{
+		{Name: "first", GPU: "gpu0", Serves: []string{"qwen"}, LearnSize: true},
+		{Name: "second", GPU: "gpu1", Serves: []string{"qwen"}, LearnSize: true},
+	}}
+	got, ok := g.resolve(t.Context(), "qwen", "")
+	if !ok || got.engine == nil {
+		t.Fatal("missing model")
+	}
+	if got.engine.Name != "second" {
+		t.Errorf("picked %s, only second fits its card's measured size", got.engine.Name)
+	}
+}
+
 // A background engine on gpu1, named by its PCI address, starts while a
 // hold has gpu0, and the board puts each holder under its own card.
 func TestBackgroundEngineStartsOnItsCardWhileAnotherIsHeld(t *testing.T) {
@@ -92,5 +138,30 @@ func TestBackgroundEngineStartsOnItsCardWhileAnotherIsHeld(t *testing.T) {
 	if len(holders) != 2 || len(holders["gpu0"]) != 1 || holders["gpu0"][0] != "game" ||
 		len(holders["gpu1"]) != 1 || holders["gpu1"][0] != "tagger" {
 		t.Errorf("board holders = %v, want game on gpu0 and tagger on gpu1", holders)
+	}
+}
+
+// A pinned run cannot be drained, but a sized model may share its card.
+// Each card has 24 GiB. Only the second has 4 GiB left.
+func TestResolveBesideAPinnedRun(t *testing.T) {
+	sock, n := twoCards(t)
+	for i, card := range n.Cards() {
+		held, err := card.B.Acquire(t.Context(), broker.Request{Engine: "render", Priority: broker.Foreground, Pinned: true,
+			Needs: []uint64{21 << 30, 20 << 30}[i], Wait: time.Second}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
+	}
+	g := &Gateway{Socket: sock, Engines: []config.Engine{
+		{Name: "first", GPU: "gpu0", Serves: []string{"qwen"}, NeedsMiB: config.MiBs{4096}},
+		{Name: "second", GPU: "0000:09:00.0", Serves: []string{"qwen"}, NeedsMiB: config.MiBs{4096}},
+	}}
+	got, ok := g.resolve(t.Context(), "qwen", "")
+	if !ok || got.engine == nil {
+		t.Fatal("missing model")
+	}
+	if got.engine.Name != "second" {
+		t.Errorf("picked %s, only second can share", got.engine.Name)
 	}
 }

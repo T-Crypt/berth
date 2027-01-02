@@ -472,8 +472,19 @@ Otherwise the gateway takes the card that costs least to reach, in this order:
 
 1. the card where the model's engine is parked in RAM;
 2. a free card: no lease, waiter, stowaway or active claim, and not in a VM;
-3. a card whose holder drains the usual way;
-4. a card a VM, a pinned lease (a game, a hold) or a cordon keeps, where the request waits.
+3. a card with room beside its current holders, even a pinned one. A model with `needs_mib` must fit on every
+   card it names. For `learn_size` the card must have measured that engine and have room for its peak plus
+   512 MiB. This step skips `whole_machine` engines and cards with a request already in line;
+4. a card whose holder drains the usual way. If a split already fits beside a pinned job on one card, only
+   its other cards may need a drain. For explicit sizes, `berth fit --explain` names the holders that can
+   cover the shortfall on each card. The broker checks again at admission.
+5. a card a VM, a pinned lease (a game, a hold) or a cordon keeps, where the request waits.
+
+For a cold start that needs a whole card, `berth fit` and the gateway count a higher-priority
+holder or a holder still in its `min_turn` as a wait. They leave sized requests to the broker
+because those can share. If the node lists a booking for the requested engine, its priority
+can change, so they skip the priority comparison. Background engines default to
+`batch` even when a client requests the model directly.
 
 Two cards of the same rank go to the entry that comes first in `berth.toml`.
 

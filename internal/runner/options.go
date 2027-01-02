@@ -39,16 +39,9 @@ type Over struct {
 // OptionsFor is the options one run of a configured engine takes: every
 // setting the engine's berth.toml entry carries, with the caller's
 // overrides where a flag or the caller owns the value. The defaults the
-// entry leaves open are the shared ones: interactive priority, a 30 s
+// entry leaves open are the shared ones: the run priority, a 30 s
 // drain grace, the engine's own start command.
 func OptionsFor(e *config.Engine, o Over) Options {
-	prio := e.Priority
-	switch {
-	case prio == "" && e.Background:
-		prio = "batch"
-	case prio == "":
-		prio = "interactive"
-	}
 	grace := o.Grace
 	if grace == 0 {
 		grace = 30 * time.Second
@@ -62,7 +55,7 @@ func OptionsFor(e *config.Engine, o Over) Options {
 		probe = "/system_stats"
 	}
 	opts := Options{
-		Socket: o.Socket, Engine: e.Name, Card: e.GPU, Group: o.Group, Priority: prio,
+		Socket: o.Socket, Engine: e.Name, Card: e.GPU, Group: o.Group, Priority: e.RunPriority(),
 		Needs: e.NeedsMiB.Bytes(), Pinned: o.Pinned, Training: o.Training, Exclusive: o.Exclusive, Switched: o.Switched, Wait: o.Wait,
 		DrainPost: e.DrainPost, DrainSlots: e.DrainSlots, DrainComfyUI: e.DrainComfyUI,
 		DrainMax: e.DrainMax.Duration, MinTurn: e.MinTurn.Duration, ParkTTL: e.ParkTTL.Duration, Window: e.Window, Container: e.Container, Compose: e.Compose,

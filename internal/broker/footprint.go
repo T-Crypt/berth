@@ -69,10 +69,36 @@ func (b *Broker) learnSize(r Request) (uint64, string) {
 	if peak == 0 {
 		return 0, "not measured yet, so the whole card"
 	}
-	if peak+besideHeadroom >= b.ceiling() {
+	size := learnedBytes(peak, b.ceiling())
+	if size == 0 {
 		return 0, fmt.Sprintf("its measured peak %s fills the card", sizeHuman(peak))
 	}
-	return peak + besideHeadroom, fmt.Sprintf("sized from its measured peak %s", sizeHuman(peak))
+	return size, fmt.Sprintf("sized from its measured peak %s", sizeHuman(peak))
+}
+
+// learnedBytes is the reservation for a measured engine, zero for the
+// whole card. Status and admission must leave the same load headroom.
+func learnedBytes(peak, ceiling uint64) uint64 {
+	if peak == 0 || peak+besideHeadroom >= ceiling {
+		return 0
+	}
+	return peak + besideHeadroom
+}
+
+// learnedFit checks names before the node merges footprint entries for
+// engines that have run on more than one card.
+func learnedFit(history []proto.EngineFootprint, ceiling, room uint64) []string {
+	var names []string
+	for i := range history {
+		f := &history[i]
+		if size := learnedBytes(f.HotPeakBytes, ceiling); size > 0 && size <= room {
+			if names == nil {
+				names = make([]string, 0, len(history)-i)
+			}
+			names = append(names, f.Engine)
+		}
+	}
+	return names
 }
 
 // footprints is the table keyed by engine key: the lease's group, else its
@@ -143,7 +169,7 @@ func sizeHuman(n uint64) string {
 // sorted by name. A llama-swap model's entry may carry only its own peaks;
 // the last-run figure sits on its group's. b.mu must be held.
 func (b *Broker) footprintStatus() []proto.EngineFootprint {
-	out := []proto.EngineFootprint{}
+	out := make([]proto.EngineFootprint, 0, len(b.footprints))
 	for k, f := range b.footprints {
 		if f == nil || f.Last == 0 && f.HotPeak == 0 && f.RAMPeak == 0 && f.ParkedRAM == 0 {
 			continue

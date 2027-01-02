@@ -20,7 +20,7 @@ berth doctor            # is the setup sound? one line per check, each fault wit
 berth claims            # games and apps Berth holds the card for, or names
 berth engine check -v   # what every engine reports right now
 berth contract ENGINE   # one engine's VRAM, RAM, turn and switch times, each declared, measured or unknown
-berth fit MODEL --explain   # where a request would run now (running, resume, free, drain, blocked) and why
+berth fit MODEL --explain   # where a request would run now (running, resume, free, share, drain, blocked) and why
 berth queue             # waiters in grant order; bump/prio/drop are the operator's, never an agent's own call
 berth schedule          # what holds the card, the queue, and every booking for the next 14 days
 berth events -f         # live: grants, drains, refusals, stowaways
