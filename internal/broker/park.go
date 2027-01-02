@@ -153,7 +153,9 @@ func (b *Broker) parkTotals() park.Totals {
 func (b *Broker) parkedRAM() uint64 {
 	var n uint64
 	for _, l := range b.leases {
-		if l.state == parked {
+		// An eviction can still be refused. Its parked copy counts
+		// against the machine's cap until the runner releases it.
+		if l.state == parked || (l.state == draining && l.drainFromPark) {
 			n += b.ramOf(l)
 		}
 	}
@@ -287,6 +289,11 @@ func (b *Broker) Park(id string) (bool, string) {
 	l, ok := b.leases[id]
 	if !ok || l.state != draining {
 		return false, fmt.Sprintf("lease %s is not draining", id)
+	}
+	if l.stopRequested {
+		why := "berth stop asked the engine to exit"
+		b.emit(proto.Event{Kind: proto.EvParkRefused, Lease: id, Engine: l.engine, Detail: why})
+		return false, why
 	}
 	if b.parkOff {
 		why := "park refused: parking is switched off (berth park on turns it back on)"
@@ -448,7 +455,14 @@ func (b *Broker) evictParked(now time.Time) {
 // rule that says so: the RAM floor, the ttl, memory pressure, a window that
 // closed. Called with b.mu held.
 func (b *Broker) evict(l *lease, why string) {
-	l.state = draining
+	if !l.coolingDown(b.now()) {
+		b.evictNow(l, why)
+	}
+}
+
+// evictNow also serves an explicit unpark, which can retry immediately.
+func (b *Broker) evictNow(l *lease, why string) {
+	l.beginDrain()
 	select {
 	case l.drainCh <- Drain{Reason: "evicted: " + why}:
 	default:

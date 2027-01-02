@@ -201,6 +201,24 @@ func TestApplyEngineEntry(t *testing.T) {
 	}
 }
 
+// A direct run gets the same priority as a gateway start. Only a
+// priority the operator actually set can override that default.
+func TestRunKeepsBackgroundPriority(t *testing.T) {
+	e := &config.Engine{Name: "tagger", Background: true}
+	prio := "interactive"
+	c := &Context{Err: &bytes.Buffer{}, setFlags: map[string]bool{}}
+	applyEngineEntry(c, e, engineFlags{priority: &prio})
+	if got := runner.OptionsFor(e, runner.Over{}).Priority; got != "batch" {
+		t.Errorf("without --priority: got %s, want batch", got)
+	}
+	e = &config.Engine{Name: "tagger", Background: true}
+	c.setFlags["priority"] = true
+	applyEngineEntry(c, e, engineFlags{priority: &prio})
+	if got := runner.OptionsFor(e, runner.Over{}).Priority; got != "interactive" {
+		t.Errorf("with --priority interactive: got %s", got)
+	}
+}
+
 func TestRunOverrideNoticeIsPrinted(t *testing.T) {
 	isolate(t)
 	home := t.TempDir()

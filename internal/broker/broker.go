@@ -368,9 +368,14 @@ type lease struct {
 	// runner waits at its boundary with no limit. A higher-priority waiter
 	// that arrives during the drain replaces a looser ceiling.
 	drainMax time.Duration
+	// A stop asks for an exit even if a waiter started this drain.
+	// A refused drain ends the request and leaves the engine active.
+	stopRequested bool
+	// A parked engine is still in RAM if its runner refuses the drain.
+	drainFromPark bool
 	// drainRetryAt is when a drain the runner refused may be asked again.
-	// Until then the lease is active and the scheduler leaves it alone, so
-	// a boundary that stays unreadable cannot spin the drain loop.
+	// Until then the scheduler leaves the lease alone, so a boundary
+	// that stays unreadable cannot spin the drain loop.
 	drainRetryAt time.Time
 	// parkedAt is when the lease became parked; parkedCall is when the
 	// runner said its park call was done (the parked transition waits for
@@ -1399,10 +1404,17 @@ type Drain struct {
 
 func (d Drain) String() string { return d.Reason }
 
-// coolingDown is whether the runner refused this active lease's drain and
-// the pause before the next ask has not ended. b.mu must be held.
+// beginDrain remembers whether a refusal should leave this engine parked.
+// The runner has not woken it by refusing to stop it. b.mu must be held.
+func (l *lease) beginDrain() {
+	l.drainFromPark = l.state == parked
+	l.state = draining
+}
+
+// coolingDown is whether the runner refused this lease's drain and the
+// pause before the next ask has not ended. b.mu must be held.
 func (l *lease) coolingDown(now time.Time) bool {
-	return l.state == active && l.drainRetryAt.After(now)
+	return (l.state == active || l.state == parked) && l.drainRetryAt.After(now)
 }
 
 // drain asks a holder to give the card back: its runner hears OpDrain with
@@ -1418,7 +1430,7 @@ func (b *Broker) drain(l *lease, why string, maxWait time.Duration) {
 		// spin the drain loop.
 		return
 	}
-	l.state = draining
+	l.beginDrain()
 	l.drainMax = maxWait
 	// Its memory goes with the drain: an open lend is dropped, and
 	// never asked back, since the borrower still holds it (rule 2).
@@ -1767,7 +1779,7 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 		// models (its own /free, applied at its job boundary) and wait
 		// for the memory, instead of granting a load onto weights that
 		// can only die.
-		comfyBytes, comfy := b.comfySquat()
+		comfyBytes, comfy := b.comfySquat(budget.squat)
 		if w.needs > 0 && budget.avail() < w.needs {
 			reason := fmt.Sprintf("needs %d MiB; at most %d MiB can be freed",
 				w.needs/gpu.MiB, budget.avail()/gpu.MiB)
@@ -1981,8 +1993,8 @@ func (l *Lease) ID() string { return l.l.id }
 func (l *Lease) Drains() <-chan Drain { return l.l.drainCh }
 
 // DrainRefused is the runner's answer when its drain stopped at a boundary
-// it could not prove safe: the engine keeps the card. The lease returns to
-// active, and the scheduler asks again after drainRetryPause.
+// it could not prove safe. The engine keeps its lease, active or parked,
+// and the scheduler asks again after drainRetryPause.
 func (l *Lease) DrainRefused(why string) {
 	b := l.b
 	b.mu.Lock()
@@ -1991,6 +2003,11 @@ func (l *Lease) DrainRefused(why string) {
 		return
 	}
 	l.l.state = active
+	if l.l.drainFromPark {
+		l.l.state = parked
+		l.l.drainFromPark = false
+	}
+	l.l.stopRequested = false
 	l.l.drainMax = 0
 	l.l.drainRetryAt = b.now().Add(drainRetryPause)
 	b.log.Warn("drain refused", "lease", l.l.id, "engine", l.l.engine, "reason", why)
