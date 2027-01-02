@@ -15,12 +15,11 @@ An adapter ships when a tester can run it. The core never grows a special case f
 
 ## Now
 
-### Gateway out of preview
+### Idle lifecycle
 
-v0.7.0 shipped the Anthropic routes, the context guard, queue position headers and clear start
-failures. Request IDs and documented timeouts followed, and v0.8.1 added stable model aliases.
-OpenAI and Anthropic SDK compatibility tests in CI remain. The "(preview)" label comes off
-when those pass. Tracked in [#382](https://github.com/T-Crypt/berth/issues/382).
+The warmth ladder steps an engine from live to parked to stopped by idle time and the next
+booking, and `berth why` names each step. A booked run starts its engine at the start of its
+hours. Both cut the reload a user feels and the VRAM an idle engine holds.
 
 ## Next
 
@@ -30,12 +29,6 @@ One card for chat, one for ComfyUI, one for a training run, and "any card that f
 request. The remaining work is parks and lends per share on a lease that holds several cards
 ([#189](https://github.com/T-Crypt/berth/issues/189)), placement that knows the cards' topology,
 and one base URL per card in every surface.
-
-### Idle lifecycle
-
-The warmth ladder steps an engine from live to parked to stopped by idle time and the next
-booking, and `berth why` names each step. A booked run starts its engine at the start of its
-hours. Both cut the reload a user feels and the VRAM an idle engine holds.
 
 ### Engine compatibility proof
 
