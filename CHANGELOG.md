@@ -42,6 +42,8 @@ has a matching GitHub release whose body comes from its section below.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
 - The gateway test for queue position no longer races the lease timeout.
+- A lend covers the full shortfall if VRAM use grew after a grant. The wait message and event show the same rounded MiB the engine is asked for.
+- A sized request leaves other models running if stopping them would still leave too little VRAM.
 - A request refused by `berth queue drop` or a training lock can no longer take the
   card. A canceled wake stays parked until another request asks for it.
 - Dropping a queued wake, or refusing it for training, ends that gateway request.

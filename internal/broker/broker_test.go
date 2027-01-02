@@ -390,6 +390,34 @@ func TestSizedRequestDrainsTheOlderHolderOnAFrozenClock(t *testing.T) {
 	must(t, ch)
 }
 
+// A rise in the baseline can leave the card over budget. Draining
+// embed would leave just 3 GiB beside render, so keep it serving.
+func TestSizedDrainWaitsForEnoughRoom(t *testing.T) {
+	b, c, _ := setup(t, procs.Map{})
+	render := must(t, acquire(b, Request{Engine: "render", Pinned: true, Needs: 20 * GiB}))
+	defer render.Release()
+	embed := must(t, acquire(b, Request{Engine: "embed", Priority: Batch, Needs: 4 * GiB}))
+	c.used = GiB
+	b.Tick(t.Context())
+
+	chat := acquireW(b, Request{Engine: "chat", Priority: Interactive, Needs: 4 * GiB})
+	if why := firstReason(t, chat); !strings.Contains(why, "at most 3072 MiB") {
+		t.Errorf("wait = %q, want 3072 MiB", why)
+	}
+	select {
+	case why := <-embed.Drains():
+		t.Fatalf("drained embed before chat could fit: %s", why.Reason)
+	default:
+	}
+
+	// Once the baseline drops, a drain makes exactly enough room.
+	c.used = 0
+	b.Tick(t.Context())
+	drained(t, embed)
+	embed.Release()
+	granted(t, b, "chat", chat.ch).Release()
+}
+
 func TestSquatterReportedOnceAndNeverBlocksExclusive(t *testing.T) {
 	b, c, r := setup(t, procs.Map{}, "Xorg")
 	c.set(gpu.Proc{PID: 9, Name: "node", Used: 2 * GiB}, gpu.Proc{PID: 10, Name: "/usr/lib/Xorg", Used: GiB})

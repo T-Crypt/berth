@@ -1918,27 +1918,37 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 	}
 
 	squat := budget.squat
-	avail := budget.avail()
-	if avail >= w.needs {
+	if budget.avail() >= w.needs {
 		if b.snap.Guarded && sat(b.snap.Free, b.cfg.Reserve) < w.needs {
 			return false, "waiting for driver-confirmed free VRAM", nil
 		}
 		return true, "", nil
 	}
-	var leaving uint64
+	// The baseline or a holder's use can grow after a grant. If the
+	// card is over budget, adding departures to zero free bytes would
+	// overstate the room they make. Remove them from the budget first.
+	after := budget
 	for _, h := range pending {
-		leaving += b.budget(h)
+		after.held -= b.budget(h)
 	}
 	// Memory of a process that just ended is on its way back too, although
 	// the driver's total still counts it. Draining a holder for it would stop
 	// an engine this waiter does not need (#397).
 	stranded := b.strandedBytes()
-	leaving += stranded
-	if avail+leaving >= w.needs {
+	after.baseline -= stranded
+	if after.avail() >= w.needs {
 		if len(pending) == 0 {
 			return false, fmt.Sprintf("waiting for the driver to free %d MiB of an ended process", stranded/gpu.MiB), nil
 		}
 		return false, "waiting for " + describe(pending) + " to free memory", nil
+	}
+	var victims []*lease
+	for i, h := range drainable {
+		after.held -= b.budget(h)
+		if after.avail() >= w.needs {
+			victims = drainable[:i+1]
+			break
+		}
 	}
 	// Making room step 3 (docs/design.md): before a park or a drain, a holder
 	// that can give the shortfall keeps serving beside the waiter. Only the
@@ -1948,16 +1958,10 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 	if why, wait := b.lendRoom(w, budget, drainable, now); wait {
 		return false, why, nil
 	}
-	var victims []*lease
-	freed := avail + leaving
-	for _, h := range drainable {
-		victims = append(victims, h)
-		freed += b.budget(h)
-		if freed >= w.needs {
-			return false, "draining " + describe(victims), victims
-		}
+	if len(victims) > 0 {
+		return false, "draining " + describe(victims), victims
 	}
-	reason := fmt.Sprintf("needs %d MiB; at most %d MiB can be freed", w.needs/gpu.MiB, freed/gpu.MiB)
+	reason := fmt.Sprintf("needs %d MiB; at most %d MiB can be freed", w.needs/gpu.MiB, after.avail()/gpu.MiB)
 	if len(blockers) > 0 {
 		reason += "; held by " + describe(blockers)
 	}
