@@ -172,6 +172,7 @@ func runDaemon(c *Context) int {
 		if len(snap.Unobserved) > 0 {
 			log.Warn("some same-user GPU process data is inaccessible; unknown allocations remain in the driver baseline", "card", name, "pids", snap.Unobserved)
 		}
+		addr := cardAddr(sel, snap)
 		b := broker.New(broker.Config{
 			Card:           name,
 			Events:         events,
@@ -194,7 +195,7 @@ func runDaemon(c *Context) int {
 			JuggleWindow:   cfg.Priority.JuggleWindow.Duration,
 			PreemptAfter:   cfg.PreemptCeiling(),
 			AgeAfter:       cfg.AgeAfterSetting(),
-			Busy:           watcher.Busy,
+			Busy:           watcher.BusyOn(name, addr),
 			Comfy:          comfy,
 			ReattachWindow: *reattachWin,
 			// The park budget, from [park]: the floor adds the headroom floor
@@ -209,7 +210,7 @@ func runDaemon(c *Context) int {
 			Reporter:        rep,
 			Log:             log,
 		}, probe, procs.System{})
-		cards = append(cards, &node.Card{Name: name, Addr: cardAddr(sel, snap), UUID: cardUUID(ctx, snap, log), B: b})
+		cards = append(cards, &node.Card{Name: name, Addr: addr, UUID: cardUUID(ctx, snap, log), B: b})
 	}
 	n, err := node.New(events, ids, cards...)
 	if err != nil {
