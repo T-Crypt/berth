@@ -27,19 +27,30 @@ has a matching GitHub release whose body comes from its section below.
   runner refuses the drain.
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
-- A minimum turn uses activity since the latest grant or resume. Batch work needs a fresh
-  idle reading at the grace period. Only a drain that can free enough room decides a juggle,
-  and each winning model keeps its turn.
+- ComfyUI workflows stay with their selected engine and keep a unique, retrievable job id
+  across retries. The gateway returns 503 on a failed enqueue and retries saving accepted prompt
+  ids before submitting more work. A busy card no longer holds up another card's queue.
 - `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
+- A minimum turn uses activity since the latest grant or resume. Batch work needs a fresh
+  idle reading at the grace period. Only a drain that can free enough room decides a juggle,
+  and each winning model keeps its turn.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
 - The gateway test for queue position no longer races the lease timeout.
+- A request refused by `berth queue drop` or a training lock can no longer take the
+  card. A canceled wake stays parked until another request asks for it.
+- Dropping a queued wake, or refusing it for training, ends that gateway request.
+  A later wake of the same lease no longer sends the old request to the engine.
+- A gateway wake ends when the runner releases the lease or parks again. If the
+  runner was ready and refused the drain, the request can now continue.
+- A single-card request that times out or disconnects while Berth is sending a wait
+  notification no longer keeps its place in the queue or locks the card for training.
 
 ## [v0.8.1] - 2026-12-27
 

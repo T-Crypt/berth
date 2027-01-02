@@ -63,13 +63,20 @@ func (c *wakeCard) Read(context.Context) (gpu.Snapshot, error) {
 // parkDaemon is a berthd with RAM readings the test holds.
 func parkDaemon(t *testing.T, card *wakeCard, avail uint64) (string, *broker.Broker) {
 	t.Helper()
+	return parkDaemonWithTree(t, card, avail, procs.System{})
+}
+
+func parkDaemonWithTree(t *testing.T, card *wakeCard, avail uint64, tree procs.Tree) (string, *broker.Broker) {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "berth.sock")
 	log := slogDiscard()
 	b := broker.New(broker.Config{Poll: 20 * time.Millisecond, DefaultWait: 5 * time.Second,
 		JuggleWindow: -1, ParkFloor: 1 << 30, ParkResidualMax: 2 << 30,
 		MemAvailable: func() uint64 { return avail },
 		// The host's own pressure evicts a park, so a busy machine would fail these tests.
-		MemPressure: func() float64 { return 0 }, Log: log}, card, procs.System{})
+		MemPressure: func() float64 { return 0 }, Log: log,
+		OOMScoreAdj: func(int, int) (int, error) { return 0, nil },
+	}, card, tree)
 	ln, err := server.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
@@ -403,5 +410,123 @@ func TestParkedLeaseSkipsOnlyItsOwnEngine(t *testing.T) {
 		if tc.want == http.StatusOK && !strings.Contains(string(body), "never collide") {
 			t.Fatalf("%s with %s parked: the reply did not come from the engine: %s", tc.engine, tc.lease, body)
 		}
+	}
+}
+
+// queuedGatewayWake leaves the gateway waiting for a parked runner
+// while a foreground lease holds the card.
+func queuedGatewayWake(t *testing.T) (*broker.Broker, *broker.Lease, *broker.Lease, <-chan error) {
+	t.Helper()
+	card := &wakeCard{total: 24 << 30}
+	sock, b := parkDaemonWithTree(t, card, 16<<30, procs.Fake{Starts: map[int]uint64{101: 7}})
+	l, err := b.Acquire(t.Context(), broker.Request{Engine: "vllm", Priority: broker.Interactive}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Release)
+	l.Attach(101)
+	card.set(gpu.Proc{PID: 101, Name: "vllm", Used: 8 << 30})
+	until(t, "measurement", func() bool { return b.Status().Leases[0].Used > 0 })
+	granted := make(chan *broker.Lease, 1)
+	go func() {
+		h, _ := b.Acquire(t.Context(), broker.Request{Engine: "game", Priority: broker.Foreground}, nil)
+		granted <- h
+	}()
+	select {
+	case <-l.Drains():
+	case <-time.After(time.Second):
+		t.Fatal("no initial drain")
+	}
+	if ok, why := l.Park(); !ok {
+		t.Fatal(why)
+	}
+	l.Parked()
+	card.set(gpu.Proc{PID: 101, Name: "vllm", Used: 512 << 20})
+	h := <-granted
+	if h == nil {
+		t.Fatal("game was refused")
+	}
+	t.Cleanup(h.Release)
+
+	g := &Gateway{Socket: sock, Ready: 2 * time.Second, Log: slogDiscard()}
+	done := make(chan error, 1)
+	go func() { done <- g.resume(t.Context(), &config.Engine{Name: "vllm"}, false) }()
+	until(t, "queued wake", func() bool { return len(b.Status().Waiting) == 1 })
+	return b, l, h, done
+}
+
+// Dropping a queued wake keeps the lease parked. A fresh wake on that
+// very lease must not release the first request to the engine.
+func TestDroppedWakeCannotUseTheNextGrant(t *testing.T) {
+	b, l, h, done := queuedGatewayWake(t)
+	if _, err := b.Queue(l.ID(), broker.QueueDrop, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Resume("vllm", false); err != nil {
+		t.Fatal(err)
+	}
+	h.Release()
+	select {
+	case <-l.Resumed():
+		l.Awake()
+	case <-time.After(time.Second):
+		t.Fatal("the fresh wake was not granted")
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "dropped from the queue") {
+		t.Fatalf("first wake returned %v, want the operator's refusal", err)
+	}
+}
+
+func TestWakeEndsWithItsRun(t *testing.T) {
+	for _, end := range []string{"released", "parked again", "drain refused"} {
+		t.Run(end, func(t *testing.T) {
+			b, l, h, done := queuedGatewayWake(t)
+			if end == "released" {
+				l.Release()
+			} else {
+				h.Release()
+				select {
+				case <-l.Resumed():
+				case <-time.After(time.Second):
+					t.Fatal("no resume")
+				}
+				// A second drain waits for the runner's probe before it
+				// can either park the engine again or refuse the drain.
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go func() {
+					next, _ := b.Acquire(ctx, broker.Request{Engine: "next", Priority: broker.Foreground}, nil)
+					if next != nil {
+						next.Release()
+					}
+				}()
+				select {
+				case <-l.Drains():
+				case <-time.After(time.Second):
+					t.Fatal("no second drain")
+				}
+				l.Awake()
+				events, _, _ := b.Events(0, false)
+				for _, e := range events {
+					if e.Kind == proto.EvResumed && e.Lease == l.ID() {
+						t.Fatal("gateway told to proxy while the drain was still pending")
+					}
+				}
+				if end == "drain refused" {
+					l.DrainRefused("could not read the job boundary")
+					if err := <-done; err != nil {
+						t.Fatalf("runner is ready but the gateway got %v", err)
+					}
+					return
+				}
+				if ok, why := l.Park(); !ok {
+					t.Fatal(why)
+				}
+				l.Parked()
+			}
+			if err := <-done; err == nil || !strings.Contains(err.Error(), end) {
+				t.Fatalf("wake ended with %v, want %q", err, end)
+			}
+		})
 	}
 }

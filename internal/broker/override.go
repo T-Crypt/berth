@@ -10,6 +10,7 @@ package broker
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/T-Crypt/berth/internal/proto"
 )
@@ -36,15 +37,11 @@ const dropReason = "dropped from the queue by the operator (berth queue drop)"
 func (b *Broker) Queue(id string, action QueueAction, prio string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var w *lease
-	for _, q := range b.queue {
-		if q.id == id {
-			w = q
-		}
-	}
-	if w == nil {
+	i := slices.IndexFunc(b.queue, func(q *lease) bool { return q.id == id })
+	if i < 0 {
 		return "", notFound(fmt.Sprintf("no waiter %s on this card", id))
 	}
+	w := b.queue[i]
 	var detail string
 	switch action {
 	case QueueBump:
@@ -63,15 +60,16 @@ func (b *Broker) Queue(id string, action QueueAction, prio string) (string, erro
 		w.prio, w.basePrio, w.operatorPrio, w.booking = p, p, true, ""
 		b.sortQueue()
 	case QueueDrop:
-		select {
-		case w.lockCh <- dropReason:
-		default:
-		}
+		b.queue = slices.Delete(b.queue, i, i+1)
+		b.refuseQueued(w, dropReason)
 		detail = "dropped by the operator"
 	default:
 		return "", fmt.Errorf("unknown queue action %q (bump, prio, drop)", action)
 	}
 	b.emit(proto.Event{Kind: proto.EvQueueOverride, Lease: w.id, Engine: w.engine, Detail: detail})
 	b.log.Info("queue override", "lease", w.id, "engine", w.engine, "change", detail)
+	if action == QueueDrop {
+		b.schedule(b.now())
+	}
 	return detail, nil
 }

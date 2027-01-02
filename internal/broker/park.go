@@ -71,11 +71,30 @@ func (l *Lease) Resumed() <-chan struct{} { return l.l.resumeCh }
 func (l *Lease) Awake() {
 	l.b.mu.Lock()
 	defer l.b.mu.Unlock()
-	if l.l.state != active || l.l.granted.IsZero() {
+	if l.l.state == draining && l.l.wakeID != 0 {
+		// The runner finishes its probe before attempting the drain.
+		// Only a refused drain leaves it ready to serve this wake.
+		l.l.wakeReady = true
 		return
 	}
-	l.b.emit(proto.Event{Kind: proto.EvResumed, Lease: l.l.id, Engine: l.l.engine,
-		Detail: fmt.Sprintf("resumed in %.1f s", time.Since(l.l.granted).Seconds())})
+	if l.l.state == active && !l.l.granted.IsZero() {
+		l.b.reportAwake(l.l)
+	}
+}
+
+// reportAwake lets the gateway send the request. b.mu must be held.
+func (b *Broker) reportAwake(l *lease) {
+	b.emit(proto.Event{Kind: proto.EvResumed, Lease: l.id, WakeID: l.wakeID, Engine: l.engine,
+		Detail: fmt.Sprintf("resumed in %.1f s", time.Since(l.granted).Seconds())})
+	l.wakeID, l.wakeReady = 0, false
+}
+
+// refuseWake ends one wake. Leave the lease ID off the refusal so
+// "berth why" can still show a parked lease as live. b.mu must be held.
+func (b *Broker) refuseWake(l *lease, why string) {
+	b.counters.Refused++
+	b.emit(proto.Event{Kind: proto.EvRefused, WakeID: l.wakeID, Engine: l.engine, Bytes: l.needs, Detail: why})
+	l.wakeID, l.wakeReady = 0, false
 }
 
 // footprintOf is the VRAM a park moves off the card: this run's measured
@@ -322,6 +341,9 @@ func (b *Broker) Park(id string) (bool, string) {
 		b.emit(proto.Event{Kind: proto.EvParkRefused, Lease: id, Engine: l.engine, Bytes: cost, Detail: why})
 		return false, why
 	}
+	if l.wakeID != 0 {
+		b.refuseWake(l, l.engine+" was parked again before the wake completed")
+	}
 	l.state = parking
 	// The grace runs from this park's own call. A lease that parked
 	// before still carries that call's stamps, and a park that takes
@@ -454,6 +476,13 @@ func (b *Broker) evictNow(l *lease, why string) {
 // OpGranted{Resume: true} when the grant lands. switched marks a person's
 // switch, as Request.Switched does.
 func (b *Broker) Resume(engine string, switched bool) error {
+	_, err := b.ResumeWithID(engine, switched)
+	return err
+}
+
+// ResumeWithID also returns the wake's place in the node's arrival sequence.
+// Capture it under the queue lock, before a drop or another wake can intervene.
+func (b *Broker) ResumeWithID(engine string, switched bool) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, l := range b.leases {
@@ -467,6 +496,7 @@ func (b *Broker) Resume(engine string, switched bool) error {
 		l.lostTo = nil
 		l.arrived = b.now()
 		l.arrivedN = b.order()
+		l.wakeID = l.arrivedN
 		// The waits from before the park are stale; the runner hears
 		// only what happens from here.
 		for {
@@ -479,9 +509,9 @@ func (b *Broker) Resume(engine string, switched bool) error {
 		}
 		b.queue = append(b.queue, l)
 		b.schedule(b.now())
-		return nil
+		return l.wakeID, nil
 	}
-	return notFound(engine + " is not parked")
+	return 0, notFound(engine + " is not parked")
 }
 
 // besideLine is the note a grant beside parked engines carries.
