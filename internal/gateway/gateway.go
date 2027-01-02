@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"regexp"
@@ -688,9 +689,10 @@ func berthError(code, msg string) map[string]any {
 
 // startError is why an engine could not be brought up for a request.
 type startError struct {
-	code  string // no_start, outranked, drained_while_starting, no_berth, start_failed, engine_oom, not_ready, no_headroom
-	msg   string
-	retry time.Duration // when set, the client is told to try again after this (Retry-After)
+	queueTimeout bool   // the broker's own wait expired
+	code         string // no_start, outranked, drained_while_starting, no_berth, start_failed, engine_oom, not_ready, no_headroom
+	msg          string
+	retry        time.Duration // when set, the client is told to try again after this (Retry-After)
 	// queue is the engine's lease's place in line when the start timed out
 	// waiting for the card, 0 when it was not waiting; estimate is the
 	// broker's lower-bound start estimate for it, 0 for unknown.
@@ -711,7 +713,7 @@ func classify(name string, exit int, stderr, output string) *startError {
 	case strings.Contains(stderr, "berth: draining"):
 		return &startError{code: "drained_while_starting", msg: fmt.Sprintf("%s was drained before it answered: %s", name, last)}
 	case exit == runner.ExitRefused:
-		return &startError{code: "no_berth", msg: fmt.Sprintf("%s got no berth: %s", name, last)}
+		return &startError{code: "no_berth", msg: fmt.Sprintf("%s got no berth: %s", name, last), queueTimeout: strings.HasPrefix(last, "berth: refused: gave up after ")}
 	}
 	cause := causeLine(output)
 	if cause == "" {
@@ -1044,16 +1046,16 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 	// this gateway and goes no further, a fallback included.
 	if fb != nil {
 		base, body = g.tookFallback(r.Context(), w, preamble, t.engine, fb, waited, body)
-		g.engineAuth(fb, r)
-	} else {
-		g.engineAuth(entry, r)
+		entry = fb
 	}
+	g.engineAuth(entry, r)
 	u, err := url.Parse(base)
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, "engine url: "+err.Error())
 		return
 	}
 	p := g.proxyTo(u, w, r)
+	g.watchLateAnswer(p, entry)
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.Host = u.Host
@@ -1067,6 +1069,37 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.ServeHTTP(w, r)
+}
+
+// watchLateAnswer remembers a launch that finished after the original
+// request left. Only the engine that served the retry gets credit. A
+// later request cannot tell us when loading ended, so it adds no sample.
+func (g *Gateway) watchLateAnswer(p *httputil.ReverseProxy, e *config.Engine) {
+	if e == nil {
+		return
+	}
+	g.mu.Lock()
+	s := g.running[e.Name]
+	pending := s != nil && !s.answered && !s.withdrawn && !s.grantAt.IsZero()
+	g.mu.Unlock()
+	if !pending {
+		return
+	}
+	modify := p.ModifyResponse
+	p.ModifyResponse = func(resp *http.Response) error {
+		if err := modify(resp); err != nil {
+			return err
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			g.mu.Lock()
+			if g.running[e.Name] == s && !s.withdrawn {
+				s.answered = true
+				delete(g.failed, e.Name)
+			}
+			g.mu.Unlock()
+		}
+		return nil
+	}
 }
 
 // keepAliveEvery is how often a streaming request that waits for its
@@ -1299,7 +1332,7 @@ func (g *Gateway) comfyPrompt(w http.ResponseWriter, r *http.Request, switched b
 			return
 		}
 	}
-	g.comfyProxyTo(t, w, r)
+	g.comfyProxyTo(t, w, r, true)
 }
 
 // comfyProxy passes the rest of the ComfyUI surface (/ws, /history, /view,
@@ -1320,20 +1353,25 @@ func (g *Gateway) comfyProxy(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusServiceUnavailable, "ComfyUI is not running; POST /prompt first to start it")
 		return
 	}
-	g.comfyProxyTo(t, w, r)
+	g.comfyProxyTo(t, w, r, false)
 }
 
-func (g *Gateway) comfyProxyTo(t target, w http.ResponseWriter, r *http.Request) {
+func (g *Gateway) comfyProxyTo(t target, w http.ResponseWriter, r *http.Request, prompt bool) {
 	u, err := url.Parse(t.url)
 	if err != nil {
 		apiError(w, http.StatusInternalServerError, "engine url: "+err.Error())
 		return
 	}
-	g.engineAuth(g.engineEntry(t), r)
+	entry := g.engineEntry(t)
+	g.engineAuth(entry, r)
 	if r.Context().Value(keepHost{}) == nil {
 		r.Host = u.Host
 	}
-	g.proxyTo(u, w, r).ServeHTTP(w, r)
+	p := g.proxyTo(u, w, r)
+	if prompt {
+		g.watchLateAnswer(p, entry)
+	}
+	p.ServeHTTP(w, r)
 }
 
 // ensure starts e under a lease unless this gateway already has, then waits
@@ -1374,6 +1412,12 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 	}
 	ready := g.ready()
 	g.mu.Lock()
+	// A cancelled probe also returns false. Check before this request
+	// starts an engine or joins another request's start.
+	if err := ctx.Err(); err != nil {
+		g.mu.Unlock()
+		return err
+	}
 	if g.running == nil {
 		g.running = map[string]*started{}
 	}
@@ -1424,6 +1468,13 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 			// restore below reads the page cache where it can.
 			go g.kvWarm(e, ready, g.logFor(ctx))
 		}
+	}
+
+	// The runner gets its own wait when it reaches the broker. Do not
+	// wait an extra poll interval or let a slow probe run past --ready.
+	wait, cancel := context.WithTimeout(ctx, ready)
+	defer cancel()
+	if starting {
 		go g.run(e, s, ready, switched, g.logFor(ctx))
 	} else if switched {
 		// A start no person asked for is already queued, and may have
@@ -1431,29 +1482,97 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 		g.switchQueued(e)
 	}
 
-	deadline := time.Now().Add(ready)
+	const poll = 250 * time.Millisecond
+	// The broker's own timer may expire just before the final read. Sample
+	// once during the last interval of a start this request has launched.
+	var previous *startError
+	var sample <-chan time.Time
+	if starting {
+		sample = time.After(ready - min(poll, ready/2))
+	}
+	report := func() *startError {
+		return g.queued(e, &startError{code: "not_ready", msg: fmt.Sprintf("%s did not answer within %s", e.Name, ready)})
+	}
+	next := time.After(0)
 	for {
-		if probe(ctx, e.URL) {
-			g.markAnswered(e, s)
-			if starting && e.KVSnapshots != "" {
-				// Only the start this gateway ran restores: its slots are
-				// empty, and the restore lands before the first request.
-				g.kvRestore(e, g.logFor(ctx))
+		select {
+		case <-next:
+			if probe(wait, e.URL) && wait.Err() == nil {
+				g.markAnswered(e, s)
+				if starting && e.KVSnapshots != "" {
+					// Only the start this gateway ran restores: its slots are
+					// empty, and the restore lands before the first request.
+					g.kvRestore(e, g.logFor(ctx))
+				}
+				return nil
 			}
-			return nil
+			next = time.After(poll)
+		case <-sample:
+			previous = report()
+		case <-s.exited:
+			if s.why == nil {
+				// Another request got an answer before this engine stopped.
+				return &startError{code: "not_ready", msg: fmt.Sprintf("%s stopped while this request was waiting for it", e.Name)}
+			}
+			if s.why.code == codeWithdrawn && ctx.Err() == nil {
+				return g.ensure(ctx, e, switched) // joined a start its last client had just left
+			}
+			if wait.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+				return s.deadlineError(s.why, previous)
+			}
+			return s.why
+		case <-wait.Done():
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			timeout := report()
+			if starting {
+				g.finishQueuedStart(ctx, e, s)
+			}
+			return s.deadlineError(timeout, previous)
+		}
+	}
+}
+
+// Prefer the position read at the deadline. Only an explicit queue timeout
+// can use the earlier report when the broker has already removed the lease.
+func (s *started) deadlineError(current, previous *startError) *startError {
+	if previous == nil || previous.queue == 0 || current == nil || current.queue != 0 {
+		return current
+	}
+	select {
+	case <-s.exited:
+		if s.why != nil && s.why.queueTimeout {
+			return previous
+		}
+	default:
+	}
+	return current
+}
+
+// The runner's queue timer starts when it reaches the broker. A short
+// request can end even before the run gets in line. Give this request's
+// own run time to finish waiting before returning a 503. A shared start
+// or an engine that already holds the card can continue loading.
+func (g *Gateway) finishQueuedStart(ctx context.Context, e *config.Engine, s *started) {
+	limit, cancel := context.WithTimeout(ctx, leaveLook)
+	defer cancel()
+	for limit.Err() == nil {
+		g.mu.Lock()
+		busy := s.waiters > 1 || s.answered || !s.grantAt.IsZero()
+		g.mu.Unlock()
+		if busy {
+			return
+		}
+		if v := node.View(g.nodeStatus(), e.GPU); v != nil && slices.ContainsFunc(v.Leases, func(l proto.Lease) bool { return l.Engine == e.Name }) {
+			return
 		}
 		select {
 		case <-s.exited:
-			if s.why != nil && s.why.code == codeWithdrawn && ctx.Err() == nil {
-				return g.ensure(ctx, e, switched) // joined a start its last client had just left
-			}
-			return s.why
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			return g.queued(e, &startError{code: "not_ready", msg: fmt.Sprintf("%s did not answer within %s", e.Name, ready)})
+			return
+		case <-limit.Done():
+			return
+		case <-time.After(leavingEvery):
 		}
 	}
 }
@@ -1461,8 +1580,8 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 // codeWithdrawn marks a start that ended because its last client left.
 const codeWithdrawn = "withdrawn"
 
-// leaveLook is how long leave looks for the run's place in line: a run
-// started a moment ago is not there yet.
+// leaveLook bounds the time to check a new run's place in line.
+// It can take a moment for the runner to reach the broker.
 const leaveLook = 3 * time.Second
 
 // leave takes one request off a start. When its client left, no other

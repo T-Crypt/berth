@@ -15,13 +15,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/broker"
 	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/proto"
+	"github.com/T-Crypt/berth/internal/runner"
 )
 
 // eventually waits up to 5 s for ok.
@@ -76,6 +79,26 @@ func queuedGateway(t *testing.T, e config.Engine) (url string, b *broker.Broker,
 
 func inLine(b *broker.Broker, n int) func() bool {
 	return func() bool { return len(b.Status().Waiting) == n }
+}
+
+// A client leaves during the first liveness probe. The failed probe
+// must not send the request through cold-start admission.
+func TestClientLeavesDuringInitialProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer up.Close()
+
+	// A cold start here would be refused for lack of RAM.
+	g := guardGateway(t, 1<<30, true, 4096, "")
+	e := &g.Engines[0]
+	e.URL = up.URL
+	if err := g.ensure(ctx, e, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("client left during the probe, got %v, want cancellation", err)
+	}
 }
 
 // The last client to leave a start that is still in line takes the start out
@@ -260,5 +283,97 @@ func TestAWaitRunsPastItsEstimate(t *testing.T) {
 	}
 	if took := time.Since(start); took < g.Ready {
 		t.Fatalf("the wait ended after %s, before --ready", took)
+	}
+}
+
+// The first probe finds the engine down. Later probes either fail at
+// once or would report success after the request's remaining time.
+type readyProbe struct {
+	calls int
+	slow  bool
+}
+
+func (p *readyProbe) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.calls++
+	if p.slow && p.calls > 1 {
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-time.After(time.Second):
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		}
+	}
+	return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+}
+
+// A pending start must time out between polls, even inside a health probe.
+func TestReadyEndsWhileWaitingForAStart(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "absent.sock")
+	for _, slow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("slow=%t", slow), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &started{exited: make(chan struct{})}
+				g := &Gateway{Socket: sock, Ready: 340 * time.Millisecond,
+					Client:  &http.Client{Transport: &readyProbe{slow: slow}},
+					running: map[string]*started{"orchard": s}}
+				start := time.Now()
+				err := g.ensure(t.Context(), &config.Engine{Name: "orchard", URL: "http://orchard.test"}, false)
+				took := time.Since(start)
+				var se *startError
+				if !errors.As(err, &se) || se.code != "not_ready" || took != g.Ready || s.answered {
+					t.Fatalf("got %v after %s, answered=%t, want not_ready at %s", err, took, s.answered, g.Ready)
+				}
+			})
+		})
+	}
+}
+
+// A runner can reach the broker after a short request ends. Its own
+// wait finishes before the busy reply. Another caller or a completed
+// grant keeps the start alive independently of that reply.
+func TestTimeoutWaitsOnlyForItsOwnQueuedStart(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "absent.sock")
+	synctest.Test(t, func(t *testing.T) {
+		g := &Gateway{Socket: sock}
+		e := &config.Engine{Name: "orchard"}
+		for _, tc := range []struct {
+			waiters int
+			granted bool
+			want    time.Duration
+		}{
+			{1, false, 20 * time.Millisecond}, {2, false, 0}, {1, true, 0},
+		} {
+			s := &started{waiters: tc.waiters, exited: make(chan struct{})}
+			if tc.granted {
+				s.grantAt = time.Now()
+			}
+			time.AfterFunc(20*time.Millisecond, func() { close(s.exited) })
+			start := time.Now()
+			g.finishQueuedStart(t.Context(), e, s)
+			if took := time.Since(start); took != tc.want {
+				t.Errorf("%d waiters, granted=%t: waited %s, want %s", tc.waiters, tc.granted, took, tc.want)
+			}
+		}
+	})
+}
+
+// The broker can expire the lease before the gateway takes its last
+// reading. A grant or a different refusal must not reuse an old position.
+func TestQueueReportAtExpiry(t *testing.T) {
+	prior := &startError{queue: 3, estimate: 44 * time.Second}
+	fresh := &startError{queue: 2, estimate: 23 * time.Second}
+	none := &startError{code: "not_ready"}
+	s := &started{exited: make(chan struct{})}
+	if s.deadlineError(none, prior) != none {
+		t.Fatal("used an old position while the run was still live")
+	}
+	s.why = classify("garden", runner.ExitRefused, "berth: refused: gave up after 340ms: next in line", "")
+	close(s.exited)
+	if s.deadlineError(none, prior) != prior || s.deadlineError(fresh, prior) != fresh {
+		t.Fatal("lost the last queue report")
+	}
+	s.why = classify("garden", runner.ExitRefused, "berth: refused: the operator dropped this waiter", "")
+	if s.deadlineError(none, prior) != none {
+		t.Fatal("a different refusal used an old position")
 	}
 }

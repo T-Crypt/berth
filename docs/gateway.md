@@ -16,8 +16,11 @@
   memory it asked for), `no_headroom` (a cold start would leave the machine short of RAM,
 `--headroom-mib`) or `no_start`. An engine that crashes on start isn't started again on
   every retry: for 15 s, doubling to 5 min, the gateway answers at once with the same cause,
-  and `Retry-After` says when the next start is allowed. A start that answers clears it. A
-  model listed under `serves` by two engines fails `berth config check`.
+  and `Retry-After` says when the next start is allowed. A start that answers clears it.
+  An engine that finishes loading after a timeout can still serve the next request.
+  A successful chat reply or an accepted ComfyUI workflow clears its cooldown without
+  counting the time between requests as a measured load. A fallback clears only its own
+  cooldown. Replicas on different cards keep separate failure counts.
 - **Queue position.** A `not_ready` start whose lease is still in line for the card says where it
   stands. `X-Berth-Queue-Position` is its place in line, 1 for next. `X-Berth-Start-Estimate:
   45; lower-bound` is the seconds berthd expects the start to take once the card frees. It counts
@@ -107,6 +110,14 @@ start the broker refuses comes back as a 503 with the broker's reason. A start w
 than `--ready` (10 minutes); if the holder has not left by then, the request fails and the start is
 dropped, so it cannot take the card hours later. Asking llama-swap for one of its
 models later drains the gateway's engine the same way, so either side can take the card back.
+
+When `--ready` expires, the gateway ends the current readiness check and reads the queue
+position. If the broker has just timed out the lease and removed it, the gateway can report
+its last position from the final polling interval. A new runner can reach the broker a little
+later than the request started waiting.
+The gateway allows up to three seconds for that runner to finish waiting before returning
+the busy response. An engine that holds the card keeps loading. Other requests can keep
+using the same start.
 
 **A slow engine can name a fallback.** An interactive client should not sit through a 90 s cold start
 when an engine that needs no card can answer now. Give an engine a `fallback` (another engine in the
@@ -286,6 +297,7 @@ journalctl --user -u berth-gateway | grep request_id=op-42
 
 | What happens | What the gateway does |
 |---|---|
+| The client leaves during the first probe | A cancelled probe does not start an engine. A primary kept running for a fallback still gets its turn. |
 | The client leaves while the start is in line for the card | It ends the request. When no other request waits on that start, it takes the start out of the line, so the start does not drain the holder later. |
 | The client leaves while the engine loads | It ends the request. The engine holds the card by then and keeps loading for the next request. |
 | The client leaves while the engine answers | It closes its connection to the engine. An engine that watches its connection then stops generating. |

@@ -14,6 +14,11 @@ has a matching GitHub release whose body comes from its section below.
 ### Fixed
 
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
+- The gateway honors `--ready` between polls and during a pending start's health
+  check, so it can report the queue position while the lease is still waiting.
+- An engine that answers a later chat or accepts a ComfyUI workflow after a
+  start timeout can restart normally without a 15-second cooldown.
+- The gateway no longer starts an engine when its first probe failed because the client left.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
