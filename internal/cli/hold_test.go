@@ -4,9 +4,18 @@
 package cli
 
 import (
+	"context"
+	"io"
+	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/T-Crypt/berth/internal/broker"
+	"github.com/T-Crypt/berth/internal/node"
+	"github.com/T-Crypt/berth/internal/procs"
+	"github.com/T-Crypt/berth/internal/server"
 )
 
 // berth hold --gpu holds the card it names on a node of several, and leaves
@@ -72,5 +81,44 @@ func TestHoldRefusesACardTheNodeLacks(t *testing.T) {
 	code, _, errOut := runCLI(t, "hold", "--socket", sock, "--gpu", "gpu7", "--wait", "1s", "--for", "1s")
 	if code == ExitOK || !strings.Contains(errOut, "no card gpu7") {
 		t.Errorf("exit = %d, stderr %q; want a refusal that names gpu7", code, errOut)
+	}
+}
+
+type holdNotice struct {
+	text strings.Builder
+	stop context.CancelFunc
+}
+
+func (w *holdNotice) Write(p []byte) (int, error) {
+	n, err := w.text.Write(p)
+	if strings.Contains(w.text.String(), " held as ") {
+		w.stop()
+	}
+	return n, err
+}
+
+// Shut the daemon down after the CLI has announced its grant. The socket
+// carries the lease, so its loss ends the hold even with time left.
+func TestHoldReportsDaemonExit(t *testing.T) {
+	isolate(t)
+	sock := filepath.Join(t.TempDir(), "b.sock")
+	ln, err := server.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := broker.New(broker.Config{Log: log}, indexCard(0), procs.Map{})
+	b.Tick(ctx)
+	go server.Serve(ctx, ln, node.One(b), server.Extras{}, log)
+
+	notice := &holdNotice{stop: cancel}
+	code := Run(Env{Args: []string{"hold", "--socket", sock, "--for", "250ms"},
+		Out: io.Discard, Err: notice, Version: "test"})
+	msg := notice.text.String()
+	if code != ExitSystem || !strings.Contains(msg, "held as hold-1") ||
+		!strings.Contains(msg, "lost lease hold-1") || strings.Contains(msg, "hold released") {
+		t.Fatalf("hold after daemon shutdown: exit %d, stderr %q", code, msg)
 	}
 }

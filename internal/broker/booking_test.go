@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/procs"
@@ -108,6 +109,31 @@ func TestRunBookingGoesFirstInLine(t *testing.T) {
 	holder.Release()
 	b.Tick(context.Background())
 	granted(t, b, "pi-pocket", booked.ch)
+}
+
+// A run heads the engines' queue. It cannot take a cordoned card, and
+// it must not make a hold wait on a card that is otherwise free.
+func TestBookedRunLetsAHoldThroughACordon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _ := startTurnBroker(t, procs.Map{})
+		b.Cordon(true)
+		b.SetBookings([]proto.Booking{book(b, "b1", proto.BookRun, "chat", "", 0, time.Hour)})
+		chat := acquireW(b, Request{Engine: "chat", Priority: Batch, Wait: -1})
+		if why := firstReason(t, chat); !strings.Contains(why, "cordoned") {
+			t.Fatalf("chat waits for %q, want the cordon", why)
+		}
+		game, err := b.Acquire(t.Context(), Request{Engine: "game", Priority: Hold, Pinned: true, Wait: time.Second}, nil)
+		if err != nil {
+			t.Errorf("hold on an empty cordoned card: %v", err)
+		} else {
+			game.Release()
+		}
+		if st := b.Status(); len(st.Waiting) != 1 || st.Waiting[0].Engine != "chat" || st.Waiting[0].Booking != "b1" {
+			t.Errorf("booked waiter = %+v, want chat with b1", st.Waiting)
+		}
+		b.Cordon(false)
+		must(t, chat.ch).Release()
+	})
 }
 
 // A priority booking moves an engine's class for its hours and back after,

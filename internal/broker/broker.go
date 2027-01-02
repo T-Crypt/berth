@@ -1452,7 +1452,8 @@ func (b *Broker) tightenDraining(w *lease) {
 		return
 	}
 	for _, h := range b.holders() {
-		if h == w || h.state != draining || w.prio <= h.prio {
+		// A pin still rules out preemption while the run is stopping.
+		if h == w || h.state != draining || h.pinned || w.prio <= h.prio {
 			continue
 		}
 		if h.drainMax > 0 && h.drainMax <= b.cfg.PreemptAfter {
@@ -1529,15 +1530,18 @@ func (b *Broker) grant(w *lease, now time.Time) {
 	b.log.Info("granted", "lease", w.id, "engine", w.engine, "priority", w.prio, "needs_mib", w.needs/gpu.MiB, "waited", now.Sub(w.arrived).Round(time.Millisecond))
 }
 
-// sortQueue orders the waiters: higher priority first, then the operator's
-// latest bump (berth queue bump), then by arrival on the node. b.mu must be
-// held.
+// sortQueue puts holds first, then booked runs, then the other engines.
+// Priority, the operator's latest bump and arrival on the node break ties.
+// b.mu must be held.
 func (b *Broker) sortQueue() {
 	b.sortQueueAt(b.now())
 }
 
 func (b *Broker) sortQueueAt(now time.Time) {
 	sort.SliceStable(b.queue, func(i, j int) bool {
+		if hi, hj := b.queue[i].prio == Hold, b.queue[j].prio == Hold; hi != hj {
+			return hi
+		}
 		if ri, rj := b.inRun(b.queue[i], now), b.inRun(b.queue[j], now); ri != rj {
 			return ri
 		}

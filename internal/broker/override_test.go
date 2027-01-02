@@ -96,6 +96,41 @@ func TestQueueChangeWhileJoiningCards(t *testing.T) {
 	}
 }
 
+// A hold is a pin and a training owns the card's lock even while it
+// waits. No queue command can move either one or throw it out.
+func TestQueueCannotChangeAHoldOrTraining(t *testing.T) {
+	for _, kind := range []string{"hold", "training"} {
+		for _, action := range []QueueAction{QueueBump, QueuePrio, QueueDrop} {
+			t.Run(kind+"/"+string(action), func(t *testing.T) {
+				b, _, _ := setup(t, procs.Map{})
+				game := must(t, acquire(b, Request{Engine: "game", Priority: Hold, Pinned: true}))
+				r := Request{Engine: "next", Priority: Hold, Pinned: true}
+				if kind == "training" {
+					r = Request{Engine: "next", Training: true}
+				}
+				w := acquireW(b, r)
+				firstReason(t, w)
+				id := waiterID(t, b, r.Engine)
+				if detail, err := b.Queue(id, action, "batch"); err == nil || !strings.Contains(err.Error(), kind) {
+					t.Errorf("%s %s = %q, %v, want a refusal naming the %s", action, id, detail, err, kind)
+				}
+				events, _, _ := b.Events(0, false)
+				for _, e := range events {
+					if e.Kind == proto.EvQueueOverride {
+						t.Errorf("recorded a refused change: %+v", e)
+					}
+				}
+				game.Release()
+				next := must(t, w.ch)
+				defer next.Release()
+				if next.ID() != id || next.l.prio != Hold || !next.l.pinned {
+					t.Fatal("the original waiter did not get its pin")
+				}
+			})
+		}
+	}
+}
+
 // The operator reorders the queue: a bump puts a waiter first in its class,
 // a prio moves it to another class, a drop refuses it. Each is an event, and
 // the next grant follows the new order.

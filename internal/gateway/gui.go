@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/T-Crypt/berth/internal/config"
@@ -288,28 +289,38 @@ func (g *Gateway) guiState(w http.ResponseWriter, r *http.Request) {
 }
 
 // cardView is the page's state for a stopped engine: whether a start is under
-// way, who holds the card, and what the start waits for. Berth never runs two
-// engines on the card at once, and a drain waits for the holder's request (or
-// ComfyUI job) to finish, so the page names that wait instead of hiding it.
+// way, who holds the card, and what the start waits for. Keep the list in
+// berthd's order even when a later holder blocks the start.
 func cardView(engine string, node *proto.Status, wk *wake) guiStatus {
 	st := guiStatus{State: "offline"}
+	starting := wk != nil && wk.starting
 	ours := false
+	var waitingFor guiHold
 	if node != nil {
 		for _, l := range node.Leases {
 			if l.Engine == engine {
 				ours = true
 				continue
 			}
-			st.Card = append(st.Card, guiHold{Name: l.Holder(), State: l.State, Pinned: l.Pinned})
+			h := guiHold{Name: l.Holder(), State: l.State, Pinned: l.Pinned}
+			// A whole-card start waits for an active pin before it can
+			// drain another share. A sized start may fit beside the pin.
+			blocks := starting && l.Pinned && l.State == "active" && slices.ContainsFunc(node.Waiting, func(w proto.Lease) bool {
+				return w.Engine == engine && w.Card == l.Card && w.Needs == 0
+			})
+			if len(st.Card) == 0 || blocks {
+				waitingFor = h
+			}
+			st.Card = append(st.Card, h)
 		}
 	}
 	switch {
-	case wk != nil && wk.starting && ours:
+	case starting && ours:
 		st.State = "starting"
 		st.Message = "The card is " + engine + "'s; loading " + engine
-	case wk != nil && wk.starting:
+	case starting:
 		st.State = "waiting"
-		st.Message = waitLine(st.Card)
+		st.Message = waitLine(waitingFor)
 	case wk != nil && wk.err != nil:
 		st.State = "failed"
 		st.Message = engine + " did not start"
@@ -334,11 +345,10 @@ func cardView(engine string, node *proto.Status, wk *wake) guiStatus {
 }
 
 // waitLine says what a start is waiting on.
-func waitLine(card []guiHold) string {
-	if len(card) == 0 {
+func waitLine(h guiHold) string {
+	if h.Name == "" {
 		return "Waiting for the card"
 	}
-	h := card[0]
 	switch {
 	case h.Pinned:
 		return "Waiting for " + h.Name + " to end (Berth never stops it)"

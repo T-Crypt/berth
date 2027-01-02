@@ -202,6 +202,31 @@ func TestCardView(t *testing.T) {
 	}
 }
 
+// A whole-card start cannot drain a share while a pinned holder blocks
+// the card. A sized start may fit beside that same holder.
+func TestWholeCardWaitNamesThePinnedHolder(t *testing.T) {
+	st := &proto.Status{
+		Leases: []proto.Lease{
+			{Engine: "embed", Card: "gpu1", State: "active", Needs: 4 << 30},
+			{Engine: "paint", Group: "studio", Card: "gpu1", Pinned: true, State: "active", Needs: 4 << 30},
+		},
+		Waiting: []proto.Lease{{Engine: "chat", Card: "gpu1", State: "waiting"}},
+	}
+	starting := &wake{starting: true}
+	got := cardView("chat", st, starting)
+	if got.State != "waiting" || got.Message != "Waiting for studio (paint) to end (Berth never stops it)" {
+		t.Errorf("whole card: %s %q", got.State, got.Message)
+	}
+	if len(got.Card) != 2 || got.Card[0].Name != "embed" || !got.Card[1].Pinned {
+		t.Fatalf("holder list changed: %+v", got.Card)
+	}
+	st.Waiting[0].Needs = 18 << 30
+	st.Leases[0].State = "draining"
+	if got := cardView("chat", st, starting); !strings.Contains(got.Message, "Waiting for embed release") {
+		t.Errorf("sized: %s", got.Message)
+	}
+}
+
 // guiPlaneRows reads the plane's state endpoint the way the index does.
 func guiPlaneRows(t *testing.T, base string) []guiRow {
 	t.Helper()

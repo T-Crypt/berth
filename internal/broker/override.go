@@ -33,7 +33,7 @@ const dropReason = "dropped from the queue by the operator (berth queue drop)"
 // Queue applies one operator change to the waiter with lease ID id. prio is
 // the new class for QueuePrio: batch, interactive or foreground. A hold is a
 // pin, not a queue position, and a training's place is fixed by the lock, so
-// neither can be set here. The returned line says what changed.
+// neither can be changed here. The returned line says what changed.
 func (b *Broker) Queue(id string, action QueueAction, prio string) (string, error) {
 	b.mu.Lock()
 	i := slices.IndexFunc(b.queue, func(q *lease) bool { return q.id == id })
@@ -64,6 +64,12 @@ func (b *Broker) Queue(id string, action QueueAction, prio string) (string, erro
 	} else {
 		defer b.mu.Unlock()
 	}
+	if w.training {
+		return "", fmt.Errorf("%s is a training: its place is fixed by the card's lock", id)
+	}
+	if w.basePrio == Hold {
+		return "", fmt.Errorf("%s is a hold and cannot be changed in the queue", id)
+	}
 	var detail string
 	switch action {
 	case QueueBump:
@@ -71,9 +77,6 @@ func (b *Broker) Queue(id string, action QueueAction, prio string) (string, erro
 		b.sortQueue()
 		detail = "moved to the front of its class by the operator"
 	case QueuePrio:
-		if w.training {
-			return "", fmt.Errorf("%s is a training: its place is fixed by the card's lock", id)
-		}
 		p, err := ParsePriority(prio)
 		if err != nil || p == Hold {
 			return "", fmt.Errorf("priority %q: use batch, interactive or foreground", prio)
