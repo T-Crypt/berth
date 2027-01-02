@@ -13,6 +13,7 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- Berth counts all of a ComfyUI server's workers before asking it to unload, up to the memory the card reports in use.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
