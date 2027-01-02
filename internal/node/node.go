@@ -133,11 +133,18 @@ func View(st *proto.Status, key string) *proto.Status {
 			v.Claims[i].Active, v.Claims[i].Lease = false, ""
 		}
 	}
+	count := scheduled(st.GPUs)
 	v.Passthrough = inVM(v.GPUs)
+	// Older daemons report passthrough only on the status. With one
+	// scheduled card we know which card it belongs to.
+	if count == 1 && v.Passthrough == nil {
+		v.Passthrough = st.Passthrough
+	}
+
 	// A view of some cards carries only their probe errors. One that keeps
 	// every card keeps the status's own, which a berthd older than per-card
 	// errors fills in alone.
-	if len(v.GPUs) < scheduled(st.GPUs) {
+	if len(v.GPUs) < count {
 		var errs []string
 		for _, g := range v.GPUs {
 			if g.ProbeErr != "" {
@@ -351,15 +358,21 @@ func (n *Node) ParkOff() bool {
 
 // Resume puts engine's parked lease back in line on the card it parked on.
 func (n *Node) Resume(engine string, switched bool) error {
+	_, err := n.ResumeWithID(engine, switched)
+	return err
+}
+
+// ResumeWithID returns the ID of the wake the caller should wait for.
+func (n *Node) ResumeWithID(engine string, switched bool) (uint64, error) {
 	var first error
 	for _, c := range n.cards {
-		err := c.B.Resume(engine, switched)
+		id, err := c.B.ResumeWithID(engine, switched)
 		if err == nil || !broker.IsNotFound(err) {
-			return err
+			return id, err
 		}
 		first = cmpErr(first, err)
 	}
-	return first
+	return 0, first
 }
 
 // Switch marks the engine's queued lease on whichever card holds it as a
