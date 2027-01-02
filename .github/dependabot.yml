@@ -14,6 +14,21 @@ updates:
     commit-message:
       prefix: "build(deps)"
 
+  # The SDKs the gateway is tested against.
+  - package-ecosystem: gomod
+    directory: "/test/sdk"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      sdk-minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "go"]
+    commit-message:
+      prefix: "build(deps)"
+
   - package-ecosystem: docker
     directory: "/contrib/packaging"
     schedule:

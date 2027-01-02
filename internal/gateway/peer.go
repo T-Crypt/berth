@@ -91,10 +91,10 @@ func (g *Gateway) toPeer(w http.ResponseWriter, r *http.Request, p Peer, body []
 		apiError(w, http.StatusInternalServerError, "peer url: "+err.Error())
 		return
 	}
-	proxy := g.proxyTo(u, w, r)
+	proxy, anthropic := g.proxyTo(u, w, r), anthropicPath(r.URL.Path)
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		g.logFor(r.Context()).Warn("peer request failed", "peer", p.Name, "err", err)
-		apiError(w, http.StatusBadGateway, "peer "+p.Name+" did not answer: "+err.Error())
+		apiErrorFor(w, http.StatusBadGateway, "", "peer "+p.Name+" did not answer: "+err.Error(), anthropic)
 	}
 	// The peer gets its own key. The client's x-api-key holds this node's
 	// key and must not reach the peer.

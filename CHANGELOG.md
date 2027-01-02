@@ -6,9 +6,21 @@ has a matching GitHub release whose body comes from its section below.
 
 ## [Unreleased]
 
+### Changed
+
+- The gateway is out of preview. CI runs the official OpenAI and Anthropic Go SDKs against it:
+  chat completions, Responses and Anthropic messages, with streaming, tool calls and errors. (#382)
+
 ### Fixed
 
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
+- A streamed request that started its engine now gets an error event when the engine then refuses
+  it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
+  empty answer. (#382)
+- An engine that drops the connection before it answers gives a 502 with the code
+  `engine_unreachable` and the reason. Before, the body was empty. (#382)
+- A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
+  over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
 - The gateway test for queue position no longer races the lease timeout.
 
 ## [v0.8.1] - 2026-12-27

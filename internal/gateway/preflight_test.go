@@ -50,7 +50,7 @@ func tokenServer(t *testing.T, tokens, status int, hit *atomic.Bool) *httptest.S
 // preflightRun calls preflight the way forward does, on a live target at url.
 func preflightRun(g *Gateway, body []byte, engines []proto.Engine, url string) (*httptest.ResponseRecorder, bool) {
 	rec := httptest.NewRecorder()
-	ok := g.preflight(context.Background(), rec, target{url: url, live: true}, "m", body, engines)
+	ok := g.preflight(context.Background(), rec, target{url: url, live: true}, "m", body, engines, false)
 	return rec, ok
 }
 
