@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -79,5 +80,39 @@ func TestComfySessionRecoversCompletedJobFromUnavailableBaseline(t *testing.T) {
 				t.Fatalf("session release = %v, want %v; baseline must distinguish completed session work from lifetime history", got, tc.want)
 			}
 		})
+	}
+}
+
+// History returns only the most recent completion. Removing that record
+// can expose a different job that also finished before this session.
+func TestComfySessionIgnoresOlderHistoryAfterDeletion(t *testing.T) {
+	grant := time.Now().Add(-time.Minute)
+	var reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/queue":
+			fmt.Fprint(w, `{"queue_running":[],"queue_pending":[]}`)
+		case "/history":
+			id, at := "current", grant.Add(time.Second)
+			switch reads.Add(1) {
+			case 1:
+				id, at = "latest", grant.Add(-time.Minute)
+			case 2:
+				id, at = "older", grant.Add(-2*time.Minute)
+			}
+			fmt.Fprintf(w, `{%q:{"status":{"messages":[["execution_success",{"timestamp":%d}]]}}}`, id, at.UnixMilli())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	session := comfySession{granted: grant}
+	if !session.wait(Options{DrainComfyUI: srv.URL, ExitComfyUIIdle: true, Retry: time.Millisecond}, ctx.Done(), func(string, ...any) {}) {
+		t.Fatal("did not release after the current job")
+	}
+	if reads.Load() < 3 {
+		t.Error("released on an older completion before the current job")
 	}
 }

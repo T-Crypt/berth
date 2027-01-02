@@ -953,6 +953,43 @@ func TestComfyPromptColdStartsAndProxies(t *testing.T) {
 	}
 }
 
+// A job queued through /api/prompt has a Berth id. Read it back through
+// the same API prefix, both before and after ComfyUI assigns its own id.
+func TestComfyAPIHistoryUsesTheQueuedID(t *testing.T) {
+	sock, b := daemon(t)
+	game, err := b.Acquire(t.Context(), broker.Request{Engine: "game", Priority: broker.Hold, Pinned: true, Wait: time.Second}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := httptest.NewServer(comfyMux())
+	defer backend.Close()
+	g := &Gateway{Socket: sock, Log: slogDiscard(), Engines: []config.Engine{{Name: "paint", Type: "comfyui",
+		URL: backend.URL, Start: []string{"unused"}, OnBusy: "queue"}}}
+	ui := httptest.NewServer(g.ComfyUIHandler())
+	defer ui.Close()
+	res := call(t, http.MethodPost, ui.URL+"/api/prompt", `{"prompt":{"3":{"class_type":"KSampler"}}}`)
+	game.Release()
+	var job struct {
+		ID string `json:"prompt_id"`
+	}
+	if body := readAll(res); json.Unmarshal([]byte(body), &job) != nil || !strings.HasPrefix(job.ID, deferredPrefix) {
+		t.Fatal("not queued", body)
+	}
+	history := func(want string) {
+		t.Helper()
+		r := call(t, http.MethodGet, ui.URL+"/api/history/"+job.ID, "")
+		if body := strings.TrimSpace(readAll(r)); r.StatusCode != http.StatusOK || body != want {
+			t.Errorf("history = %d %q, want 200 %q", r.StatusCode, body, want)
+		}
+	}
+	history("{}")
+	until(t, "game release", func() bool { return len(b.Status().Leases) == 0 })
+	if !g.submitDeferred(t.Context()) {
+		t.Fatal("no queued job")
+	}
+	history(fmt.Sprintf(`{%q:{"marker":"history-marker"}}`, job.ID))
+}
+
 // ComfyUI's own port behind Berth answers a browser with no key, the way
 // ComfyUI's port did: the web UI's /api/prompt starts ComfyUI under a
 // lease, draining the holder, and the rest of the surface passes through.

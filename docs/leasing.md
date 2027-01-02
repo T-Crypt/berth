@@ -10,9 +10,9 @@
   unload URL), then SIGTERM to the process group, then SIGKILL, each after a grace period.
 - **A refused drain keeps the engine.** With `--fail-closed`, a drain whose slot boundary answers
   late, or not at all yet (the engine is still starting), waits and reads again. A boundary that
-  stays unsafe refuses the drain: the lease returns to `active`, `berth events` records
-  `lease.drain_refused`, and berthd asks again after 30 s. One refused drain never keeps the card
-  for good.
+  stays unsafe causes the runner to refuse the drain. A running engine stays active. A parked
+  engine stays in RAM and can still be resumed. `berth events` records `lease.drain_refused`.
+  Automatic retries wait 30 s. A person can ask again immediately.
 - **Measured release.** Berth grants the next engine only after the driver shows the old
   holder's processes gone, since an exited process can still hold memory.
 - **Stuck releases are caught.** A released lease whose memory never frees turns
