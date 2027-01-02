@@ -155,7 +155,7 @@ func Leaving(st *proto.Status, name string) bool {
 // (Blender) holds memory no lease accounts for, and a start beside it is the
 // collision Berth exists to prevent.
 func CardFree(st *proto.Status) bool {
-	if st == nil || st.Passthrough != nil || st.ProbeErr != "" ||
+	if st == nil || inVM(st) || st.ProbeErr != "" ||
 		len(st.Leases) > 0 || len(st.Waiting) > 0 || len(st.Squatters) > 0 || Cordoned(st) {
 		return false
 	}
@@ -170,7 +170,7 @@ func OutOfReach(st *proto.Status) string {
 	if st == nil {
 		return ""
 	}
-	if st.Passthrough != nil {
+	if inVM(st) {
 		return "the card is passed through to a VM"
 	}
 	if Cordoned(st) {
@@ -182,6 +182,14 @@ func OutOfReach(st *proto.Status) string {
 		}
 	}
 	return ""
+}
+
+// An engine needs every card in its view. The status as a whole only
+// reports passthrough when all the scheduled cards are in a VM.
+func inVM(st *proto.Status) bool {
+	return st.Passthrough != nil || slices.ContainsFunc(st.GPUs, func(g proto.GPU) bool {
+		return g.Scheduled && g.Passthrough != nil
+	})
 }
 
 // Cordoned is whether a scheduled card in the status is cordoned.

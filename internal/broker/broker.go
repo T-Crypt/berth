@@ -1777,7 +1777,7 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 		// models (its own /free, applied at its job boundary) and wait
 		// for the memory, instead of granting a load onto weights that
 		// can only die.
-		comfyBytes, comfy := b.comfySquat()
+		comfyBytes, comfy := b.comfySquat(budget.squat)
 		if w.needs > 0 && budget.avail() < w.needs {
 			reason := fmt.Sprintf("needs %d MiB; at most %d MiB can be freed",
 				w.needs/gpu.MiB, budget.avail()/gpu.MiB)
