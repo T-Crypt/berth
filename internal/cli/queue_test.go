@@ -92,3 +92,25 @@ func TestQueueAgainstADaemon(t *testing.T) {
 		t.Fatalf("unknown id (exit %d): %s", code, errOut)
 	}
 }
+
+// The same lease can be second on one card and first on another.
+func TestQueueShowsEachCardsPosition(t *testing.T) {
+	v := queueView{cards: 2, waiting: []proto.Lease{
+		{ID: "chat-1", Engine: "chat", Priority: "batch", Card: "gpu0", Position: 1},
+		{ID: "pair-2", Engine: "pair", Priority: "batch", Card: "gpu0", Position: 2},
+		{ID: "pair-2", Engine: "pair", Priority: "batch", Card: "gpu1", Position: 1},
+	}}
+	var out strings.Builder
+	if err := v.Human(&Context{Out: &out}, true); err != nil {
+		t.Fatal(err)
+	}
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(rows) != 4 {
+		t.Fatalf("queue:\n%s", out.String())
+	}
+	for i, want := range []string{"1", "2", "1"} {
+		if got := strings.Fields(rows[i+1]); len(got) < 5 || got[0] != want || got[4] != v.waiting[i].Card {
+			t.Errorf("want position %s on %s, got %q", want, v.waiting[i].Card, rows[i+1])
+		}
+	}
+}

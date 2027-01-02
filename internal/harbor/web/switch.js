@@ -113,12 +113,13 @@ export function initSwitch({ demo }) {
 
   function queueRow(l, i, many) {
     const key = "queue\u0000" + l.id;
+    const position = l.position || i + 1;
     const who = l.group && l.group !== l.engine ? l.group + " (" + l.engine + ")" : l.engine;
     const right = el("span", "sw-state", el("span", "sw-chip", (l.priority || "interactive").toUpperCase()));
     if (l.training) right.append(el("span", "sw-chip sw-pinned", "TRAINING"));
     if (many && l.card) right.prepend(el("span", "sw-chip", l.card));
     const row = el("div", "sq sw-engine sw-waiting");
-    row.append(el("div", "top", el("span", "name", (i + 1) + ". " + who), right));
+    row.append(el("div", "top", el("span", "name", position + ". " + who), right));
     row.append(el("div", "meta", l.id + ", waiting " + Math.round(l.age_seconds || 0) + " s"));
     const err = errors.get(key);
     if (err) row.append(el("div", "meta sw-error", err));
@@ -126,7 +127,7 @@ export function initSwitch({ demo }) {
       const actions = el("div", "sw-actions");
       const first = el("button", "btn sw-btn", busy.has(key) ? "…" : "FIRST");
       first.type = "button";
-      first.disabled = busy.has(key) || i === 0;
+      first.disabled = busy.has(key) || position === 1;
       first.setAttribute("aria-label", "move " + who + " to the front of its class");
       first.addEventListener("click", () => queueAct("bump", l.id));
       const prio = el("select", "sw-prio");

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/T-Crypt/berth/internal/eventlog"
 	"github.com/T-Crypt/berth/internal/proto"
 	"github.com/T-Crypt/berth/internal/server"
 )
@@ -62,25 +63,24 @@ var ends = []string{proto.EvFreed, proto.EvRefused, proto.EvOrphaned}
 // lease, and tells its story from evs. live is the leases berthd holds now.
 func whyOf(evs []proto.Event, live []proto.Lease, name string) (whyDoc, bool) {
 	id := ""
-	for i := len(evs) - 1; i >= 0 && id == ""; i-- {
-		if evs[i].Lease == name {
+	// An older lease can report a grant or a release after the next
+	// request. Lease numbers, unlike event order, follow the requests.
+	var newest uint64
+	for _, e := range evs {
+		if e.Lease == name {
 			id = name
+			break
 		}
-	}
-	for i := len(evs) - 1; i >= 0 && id == ""; i-- {
-		if evs[i].Engine == name && evs[i].Lease != "" {
-			id = evs[i].Lease
+		if e.Engine == name && e.Lease != "" {
+			if n := eventlog.LeaseNumber(e.Lease); n >= newest {
+				id, newest = e.Lease, n
+			}
 		}
 	}
 	if id == "" {
 		return whyDoc{}, false
 	}
 	doc := whyDoc{Lease: id}
-	for _, l := range live {
-		if l.ID == id {
-			doc.Now = &l
-		}
-	}
 	first, last := -1, -1
 	for i, e := range evs {
 		if e.Lease == id {
@@ -90,6 +90,19 @@ func whyOf(evs []proto.Event, live []proto.Lease, name string) (whyDoc, bool) {
 			last = i
 			doc.Engine, doc.Card = e.Engine, e.Card
 		}
+	}
+	// The shares of a lease have the same ID. Prefer the card that
+	// last reported on it, or a remaining share if that one has ended.
+	for _, l := range live {
+		if l.ID == id {
+			doc.Now = &l
+			if l.Card == doc.Card {
+				break
+			}
+		}
+	}
+	if doc.Now != nil && doc.Now.Card != "" {
+		doc.Card = doc.Now.Card
 	}
 	ended := slices.Contains(ends, evs[last].Kind)
 	for i := first; i < len(evs); i++ {

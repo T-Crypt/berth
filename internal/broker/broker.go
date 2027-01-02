@@ -427,7 +427,9 @@ type lease struct {
 	returnAsk *ReturnAsk
 	lendSig   chan struct{}
 	returnSig chan struct{}
-	lastWait  string
+
+	lastWait      string
+	waitsForPeers bool // this share fits here and lastWait names only the other cards
 }
 
 func (l *lease) used() uint64 {
@@ -1360,9 +1362,8 @@ func (b *Broker) schedule(now time.Time) {
 			// A share of a lease on several cards fits here. It takes
 			// nothing until every card fits; its gang grants them all
 			// at once. Until then it keeps its place at the head.
-			b.setWait(w, fmt.Sprintf("fits on %s; waiting for its other cards", b.cfg.Card))
-			others := slices.DeleteFunc(slices.Clone(b.queue), func(q *lease) bool { return q == w })
-			b.notifyWait(others, fmt.Sprintf("next in line: %s waits for its other cards", w.engine))
+			b.notifyWait(b.queue, fmt.Sprintf("%s fits on %s; waiting for its other cards", w.engine, b.cfg.Card))
+			w.waitsForPeers = true
 			w.gang.poke()
 			return
 		}
@@ -1552,6 +1553,7 @@ func (b *Broker) sortQueueAt(now time.Time) {
 }
 
 func (b *Broker) setWait(w *lease, reason string) {
+	w.waitsForPeers = false
 	if reason == w.lastWait {
 		return
 	}

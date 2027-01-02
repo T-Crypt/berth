@@ -27,11 +27,17 @@ func (v queueView) Human(c *Context, ok bool) error {
 	tw := tabwriter.NewWriter(c.Out, 0, 4, 2, ' ', 0)
 	fmt.Fprint(tw, "POS\tID\tENGINE\tPRIORITY\t"+claimCardCol(v.cards, "CARD")+"WAITING\n")
 	for i, l := range v.waiting {
+		// Each card has its own queue. Keep the row number only
+		// when the daemon did not send a position.
+		pos := l.Position
+		if pos == 0 {
+			pos = i + 1
+		}
 		prio := l.Priority
 		if l.Training {
 			prio += ",training"
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s%s\n", i+1, l.ID, l.Holder(), prio, claimCardCol(v.cards, l.Card), age(l.Age))
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s%s\n", pos, l.ID, l.Holder(), prio, claimCardCol(v.cards, l.Card), age(l.Age))
 	}
 	return tw.Flush()
 }

@@ -305,6 +305,21 @@ with sync_playwright() as p:
        f"{rows0} -> {rows1} -> {rows2}")
     pg3.screenshot(path=out + "phone-390.png", full_page=True)
     ok("phone: no JS errors", not [e for e in errs if e.startswith("phone:")], "; ".join(e for e in errs if e.startswith("phone:"))[:160])
+    # One shared lease is second on gpu0 and first on gpu1.
+    qpg = b.new_page()
+    status = qpg.request.get(BASE + "demo.json").json()
+    a, pair = status["waiting"][:2]
+    status["waiting"] = [dict(a, card="gpu0", position=1),
+                         dict(pair, card="gpu0", position=2),
+                         dict(pair, card="gpu1", position=1)]
+    qpg.route("**/demo.json", lambda route: route.fulfill(json=status))
+    qpg.goto(BASE + "?demo#switch")
+    rows = qpg.locator("#sw-queue .sw-waiting")
+    rows.nth(2).wait_for()
+    ranks = [name.split(".")[0] for name in rows.locator(".name").all_text_contents()]
+    ok("SWITCH shows each card's queue positions", ranks == ["1", "2", "1"], str(ranks))
+    disabled = [rows.nth(i).get_by_text("FIRST", exact=True).is_disabled() for i in range(3)]
+    ok("FIRST is disabled at the head of each card", disabled == [True, False, True], str(disabled))
     b.close()
 for r in res: print(*r, sep="\t")
 sys.exit(1 if any(r[0] == "FAIL" for r in res) else 0)

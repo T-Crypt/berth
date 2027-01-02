@@ -21,10 +21,12 @@
 - **Queue position.** A `not_ready` start whose lease is still in line for the card says where it
   stands. `X-Berth-Queue-Position` is its place in line, 1 for next. `X-Berth-Start-Estimate:
   45; lower-bound` is the seconds berthd expects the start to take once the card frees. It counts
-  only the measured starts ahead in the queue and not the holder's time left, so treat it as a
-  minimum. It is missing when nothing was measured. `Retry-After` is then the larger of that
-  estimate and 30 s. A streaming request gets the same error as an SSE event, without these
-  headers.
+  the measured starts up to and including this one. The current holder's time left is unknown.
+  A lease on several cards needs them all. Its position is the furthest back it stands on any card.
+  Its estimate is the longest of the cards' estimates. The card with the most starts ahead can differ
+  from the one with the longest measured wait. The estimate is absent when nothing was measured.
+  `Retry-After` is at least 30 s, or the estimate if longer. A streaming request gets the same error
+  as an SSE event, without these headers.
 - **API key.** Bearer token or Anthropic-style `x-api-key` on every route; `berth key` prints it
   (created on first use, mode 600). Loopback only; browser origins and non-loopback Host names are
   refused.

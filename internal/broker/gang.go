@@ -217,7 +217,16 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 		case why := <-locked:
 			return nil, giveUp(why)
 		case <-timeout:
-			return nil, giveUp(fmt.Sprintf("gave up after %s", wait))
+			why := fmt.Sprintf("gave up after %s", wait)
+			first := giveUp(why)
+			// Each share is now out of its queue, so its last wait is
+			// final. Name a card that actually held up the request.
+			for _, s := range g.shares {
+				if s.l.lastWait != "" && !s.l.waitsForPeers {
+					return nil, fmt.Errorf("%w: %s: %s: %s", ErrRefused, why, s.b.cfg.Card, s.l.lastWait)
+				}
+			}
+			return nil, first
 		}
 	}
 }

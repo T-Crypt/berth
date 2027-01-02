@@ -75,6 +75,30 @@ func TestWhyFollowsARestart(t *testing.T) {
 	}
 }
 
+// Updates to the older lease can arrive after the newer request. The
+// beginning of either story may have fallen out of the event log.
+func TestWhyPicksTheNewestLeaseForAnEngine(t *testing.T) {
+	events := []proto.Event{
+		{Kind: proto.EvRequested, Engine: "chat-xl", Lease: "chat-xl-9"},
+		{Kind: proto.EvRequested, Engine: "chat-xl", Lease: "chat-xl-10"},
+		{Kind: proto.EvWaiting, Engine: "chat-xl", Lease: "chat-xl-10"},
+		{Kind: proto.EvQueueOverride, Engine: "chat-xl", Lease: "chat-xl-9"},
+	}
+	check := func(t *testing.T, kept []proto.Event) {
+		t.Helper()
+		doc, ok := whyOf(kept, nil, "chat-xl")
+		if !ok || doc.Lease != "chat-xl-10" {
+			t.Fatalf("newest lease = %q, want chat-xl-10", doc.Lease)
+		}
+		doc, ok = whyOf(kept, nil, "chat-xl-9")
+		if !ok || doc.Lease != "chat-xl-9" {
+			t.Fatalf("explicit ID = %q, want chat-xl-9", doc.Lease)
+		}
+	}
+	t.Run("late update", func(t *testing.T) { check(t, events) })
+	t.Run("short history", func(t *testing.T) { check(t, events[2:]) })
+}
+
 func TestWhyAgainstADaemon(t *testing.T) {
 	isolate(t)
 	sock := startDaemonWith(t, server.Extras{})
@@ -105,4 +129,27 @@ func TestWhyAgainstADaemon(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, `no lease or engine named "nobody"`) {
 		t.Fatalf("why nobody (exit %d): %s", code, errOut)
 	}
+}
+
+// A lease on several cards has one ID but a different place on each card.
+func TestWhyUsesThePositionOnTheNamedCard(t *testing.T) {
+	gpu0 := proto.Lease{ID: "pair-2", Card: "gpu0", State: "waiting", Position: 1}
+	gpu1 := proto.Lease{ID: "pair-2", Card: "gpu1", State: "waiting", Position: 2}
+	events := []proto.Event{
+		{Kind: proto.EvWaiting, Lease: "pair-2", Engine: "pair", Card: "gpu1"},
+		{Kind: proto.EvWaiting, Lease: "pair-2", Engine: "pair", Card: "gpu0"},
+	}
+	check := func(t *testing.T, live []proto.Lease, want proto.Lease) {
+		t.Helper()
+		doc, ok := whyOf(events, live, "pair")
+		if !ok || doc.Card != want.Card || doc.Now == nil || doc.Now.Card != want.Card || doc.Now.Position != want.Position {
+			t.Fatalf("heading %q, now %+v, want %s at %d", doc.Card, doc.Now, want.Card, want.Position)
+		}
+	}
+	t.Run("latest wait", func(t *testing.T) {
+		check(t, []proto.Lease{gpu0, gpu1}, gpu0)
+	})
+	t.Run("one share left", func(t *testing.T) {
+		check(t, []proto.Lease{gpu1}, gpu1)
+	})
 }
