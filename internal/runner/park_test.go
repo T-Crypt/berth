@@ -316,18 +316,19 @@ func TestRunParksAndResumes(t *testing.T) {
 	hold.Release()
 	waitFor(t, "the wake call", func() bool { return stub.count("wake") == 1 })
 	waitFor(t, "active again", func() bool { return b.Status().Leases[0].State == "active" })
+	// Active means the grant landed. The runner logs the completed
+	// wake and then sends Awake once its probe answers.
+	waitFor(t, "lease.resumed for vllm", func() bool {
+		evs, _, _ := b.Events(0, false)
+		for _, e := range evs {
+			if e.Kind == proto.EvResumed && e.Engine == "vllm" {
+				return true
+			}
+		}
+		return false
+	})
 	if out := log.String(); !strings.Contains(out, "resumed vllm in") {
 		t.Fatalf("no resumed line; log:\n%s", out)
-	}
-	evs, _, _ := b.Events(0, false)
-	found := false
-	for _, e := range evs {
-		if e.Kind == proto.EvResumed && e.Engine == "vllm" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("no lease.resumed event among %d events", len(evs))
 	}
 
 	// A second cycle: parked again. The holder leaves, and a client then
@@ -347,7 +348,7 @@ func TestRunParksAndResumes(t *testing.T) {
 	card.set(gpu.Proc{PID: pid, Name: "sleep", Used: 3 << 30})
 	waitFor(t, "the wake after a direct load", func() bool { return stub.count("wake") == 2 })
 	waitFor(t, "active after a direct load", func() bool { return b.Status().Leases[0].State == "active" })
-	evs, _, _ = b.Events(0, false)
+	evs, _, _ := b.Events(0, false)
 	var unparked *proto.Event
 	for _, e := range evs {
 		if e.Kind == proto.EvUnparked {

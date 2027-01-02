@@ -37,6 +37,8 @@ has a matching GitHub release whose body comes from its section below.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
+- The parked-model tests use consistent memory readings for placement and wait for the runner's
+  wake event before checking its log.
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
 - A minimum turn uses activity since the latest grant or resume. Batch work needs a fresh
