@@ -109,6 +109,7 @@ func TestStatusJSONIsTheWireDocument(t *testing.T) {
 // procCard is a fake card whose processes the test sets, so a status can
 // carry a footprint the way a real engine run leaves one.
 type procCard struct {
+	index int
 	mu    sync.Mutex
 	procs []gpu.Proc
 }
@@ -126,7 +127,7 @@ func (c *procCard) Read(context.Context) (gpu.Snapshot, error) {
 	for _, p := range c.procs {
 		used += p.Used
 	}
-	return gpu.Snapshot{Total: 24 << 30, Used: used, Free: (24 << 30) - used, At: time.Now(),
+	return gpu.Snapshot{Index: c.index, Total: 24 << 30, Used: used, Free: (24 << 30) - used, At: time.Now(),
 		Procs: append([]gpu.Proc(nil), c.procs...)}, nil
 }
 

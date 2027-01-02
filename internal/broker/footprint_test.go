@@ -146,6 +146,67 @@ func TestLearnSizeSharesTheCard(t *testing.T) {
 	}
 }
 
+// A temporary allocation can leave a learned run no room to share when it
+// queues. Once the driver reports it gone, a pinned peer need not finish.
+func TestQueuedLearnedSizeSharesAfterSpaceReturns(t *testing.T) {
+	b, c, _ := setup(t, procs.Map{101: 100})
+	runFootprint(t, b, c, "llama", 12*GiB)
+	peer := must(t, acquire(b, Request{Engine: "whisper", Priority: Foreground, Needs: 8 * GiB, Pinned: true}))
+	c.set(gpu.Proc{PID: 201, Name: "renderer", Used: 12 * GiB})
+	b.Tick(t.Context())
+
+	// Three requests leave one behind the first blocked waiter.
+	var next [3]chan result
+	for i := range next {
+		queued := make(chan struct{}, 1)
+		next[i] = make(chan result, 1)
+		go func() {
+			l, err := b.Acquire(t.Context(), Request{Engine: "llama", Priority: Batch, LearnSize: true}, func(string) {
+				select {
+				case queued <- struct{}{}:
+				default:
+				}
+			})
+			next[i] <- result{l, err}
+		}()
+		select {
+		case <-queued:
+		case <-time.After(time.Second):
+			t.Fatal("learned request did not queue")
+		}
+	}
+	c.set()
+	b.Tick(t.Context())
+	st := b.Status()
+	const want = 12*GiB + besideHeadroom
+	if len(st.Leases) != 2 || len(st.Waiting) != 2 {
+		t.Errorf("still waiting beside a pinned 8 GiB peer with 16 GiB available")
+	}
+	for _, w := range st.Waiting {
+		if w.Needs != want {
+			t.Errorf("queued size %d, want %d", w.Needs, want)
+			break
+		}
+	}
+	peer.Release()
+	b.Tick(t.Context())
+	for _, ch := range next {
+		l := must(t, ch)
+		st = b.Status()
+		if len(st.Leases) != 1 || st.Leases[0].ID != l.ID() {
+			t.Fatalf("wrong lease after release %+v", st.Leases)
+		}
+		if got := st.Leases[0].Needs; got != want {
+			t.Errorf("got %d bytes with room for %d on %s", got, want, l.ID())
+		}
+		l.Release()
+		b.Tick(t.Context())
+	}
+	if d := grantDetail(t, b, "llama"); !strings.Contains(d, "sized from its measured peak 12.0 GiB") {
+		t.Errorf("outdated grant detail: %s", d)
+	}
+}
+
 // A run that holds far more than the learned footprint warns once, once
 // the engine has three runs to learn from.
 func TestFootprintWarnsOnceOnADrift(t *testing.T) {
@@ -233,5 +294,50 @@ func TestFootprintStatusCarriesAModelsOwnPeak(t *testing.T) {
 	}
 	if f := got["llama-swap"]; f.Bytes != 12*GiB || f.Runs != 1 {
 		t.Fatalf("llama-swap's entry = %+v, want the last run's 12 GiB", f)
+	}
+}
+
+// When the previous run finally frees the card, its peak can change
+// the size a queued run should take. The grant must use that measurement.
+func TestQueuedRunLearnsAtTheFree(t *testing.T) {
+	for _, prior := range []uint64{0, 4 * GiB} {
+		b, c, _ := setup(t, procs.Map{101: 100})
+		if prior != 0 {
+			runFootprint(t, b, c, "llama", prior)
+		}
+		first := must(t, acquire(b, Request{Engine: "llama", Priority: Foreground, Pinned: true}))
+		first.Attach(100)
+		c.set(gpu.Proc{PID: 101, Name: "llama-server", Used: 12 * GiB})
+		b.Tick(t.Context())
+
+		queued := make(chan string, 4)
+		next := make(chan result, 1)
+		go func() {
+			l, err := b.Acquire(t.Context(), Request{Engine: "llama", Priority: Batch, LearnSize: true}, func(s string) { queued <- s })
+			next <- result{l, err}
+		}()
+		select {
+		case <-queued:
+		case <-time.After(time.Second):
+			t.Fatal("next run did not queue")
+		}
+		first.Release()
+		c.set()
+		b.Tick(t.Context())
+
+		l := must(t, next)
+		st := b.Status()
+		const want = 12*GiB + besideHeadroom
+		if len(st.Leases) != 1 || st.Leases[0].ID != l.ID() {
+			t.Fatalf("wrong grant %+v", st.Leases)
+		}
+		if got := st.Leases[0].Needs; got != want {
+			t.Errorf("prior peak %d: got %d, want %d bytes", prior, got, want)
+		}
+		if d := grantDetail(t, b, "llama"); !strings.Contains(d, "sized from its measured peak 12.0 GiB") {
+			t.Errorf("prior peak %d: grant still uses the old peak: %s", prior, d)
+		}
+		l.Release()
+		b.Tick(t.Context())
 	}
 }

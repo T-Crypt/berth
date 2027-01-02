@@ -39,8 +39,18 @@
 - **Whole-card or sized leases.** `--needs-mib N` lets engines that fit share a card. `--learn-size`, or
   `learn_size = true` on the engine entry, sizes the lease for you. It takes the most the engine has been measured
   holding plus 512 MiB for its load, so you never type or update a number. The first run takes the whole card,
-  because nothing is measured yet. The grant in `berth events` says which size it used. A run that grows past its
-  size still counts at what the driver measures, so a waiter never gets memory the engine holds.
+  because nothing is measured yet. `berth contract ENGINE` asks the card named by `gpu`, or the first scheduled
+  card when `gpu` is unset. Each card learns its own peak. If the peak plus headroom reaches the limit after the
+  reserve, driver overhead and unleased work, the lease takes the whole card. With an older berthd the contract
+  estimates from the machine's footprint and the card's reported capacity.
+  A waiting run uses the previous run's peak when it becomes available. The grant in
+  `berth events` says which size it used. A run that grows past its size still counts at what the driver measures,
+  so a waiter never gets memory the engine holds.
+  If unleased work leaves no room to share when a measured engine queues, `--learn-size` checks again
+  as the driver reports memory free. An explicit whole-card request stays exclusive.
+  To change the size for one run, `--learn-size` replaces the entry's `needs_mib` and `--needs-mib N`
+  replaces `learn_size`. Use `--needs-mib 0` to take the whole card. Supplying a nonzero size and
+  `--learn-size` together is still an error.
   A whole-card request on a card that unleased work has filled waits until the driver shows at
   least 512 MiB free, and the wait reason names the squatters. It is the same rule as a sized
   request.

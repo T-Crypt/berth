@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/T-Crypt/berth/internal/config"
+	"github.com/T-Crypt/berth/internal/node"
 	"github.com/T-Crypt/berth/internal/proto"
 	"github.com/T-Crypt/berth/internal/swapcost"
 )
@@ -92,7 +93,6 @@ var Tiers = []swapcost.Tier{swapcost.Hot, swapcost.Warm, swapcost.Cool, swapcost
 func Build(name string, e *config.Engine, st *proto.Status, book *swapcost.Book) Contract {
 	c := Contract{Engine: name, InConfig: e != nil}
 	var fp *proto.EngineFootprint
-	var card uint64
 	if st != nil {
 		for i := range st.Footprints {
 			if st.Footprints[i].Engine == name {
@@ -102,12 +102,6 @@ func Build(name string, e *config.Engine, st *proto.Status, book *swapcost.Book)
 		for _, en := range st.Engines {
 			if en.Name == name {
 				c.Type = en.Type
-			}
-		}
-		for _, g := range st.GPUs {
-			if g.Scheduled {
-				card = g.Total - min(g.Total, g.Baseline)
-				break
 			}
 		}
 	}
@@ -126,7 +120,7 @@ func Build(name string, e *config.Engine, st *proto.Status, book *swapcost.Book)
 		c.Priority = Text{Value: fp.Priority, Source: Measured, Why: "its last run's lease"}
 	}
 
-	c.VRAM = vram(e, fp, card, st != nil)
+	c.VRAM = vram(e, fp, st)
 
 	c.LastPeak = measured(fp, func(f *proto.EngineFootprint) uint64 { return f.Bytes }, st != nil)
 	switch {
@@ -176,7 +170,7 @@ func Build(name string, e *config.Engine, st *proto.Status, book *swapcost.Book)
 // vram is the size a lease of the engine asks for, the way the broker sizes
 // it: needs_mib as declared, else the learned size under learn_size, else
 // the whole card.
-func vram(e *config.Engine, fp *proto.EngineFootprint, card uint64, read bool) Bytes {
+func vram(e *config.Engine, fp *proto.EngineFootprint, st *proto.Status) Bytes {
 	if e != nil {
 		if b := e.NeedsMiB.Bytes(); len(b) > 0 {
 			why := "needs_mib"
@@ -186,17 +180,33 @@ func vram(e *config.Engine, fp *proto.EngineFootprint, card uint64, read bool) B
 			return Bytes{Bytes: largest(b), Source: Declared, Why: why}
 		}
 		if e.LearnSize {
+			v := node.View(st, e.GPU)
 			switch {
-			case !read:
+			case st == nil:
 				return Bytes{Source: Unknown, Why: "learn_size, but berthd did not answer"}
+			case v == nil || len(v.GPUs) == 0:
+				return Bytes{Source: Unknown, Why: "learn_size, but berthd did not report the card"}
+			}
+			g := v.GPUs[0]
+			switch {
+			case g.APU:
+				return Bytes{Source: Default, Why: "APU leases take the whole card"}
 			case fp == nil || fp.HotPeakBytes == 0:
 				return Bytes{Source: Default, Why: "learn_size, not measured yet, so the whole card"}
-			case card > 0 && fp.HotPeakBytes+besideHeadroom >= card:
-				return Bytes{Source: Measured, Why: "learn_size, its measured peak fills the card, so the whole card"}
-			default:
-				return Bytes{Bytes: fp.HotPeakBytes + besideHeadroom, Source: Measured,
-					Why: fmt.Sprintf("learn_size: measured peak %d MiB + 512 MiB", fp.HotPeakBytes>>20)}
 			}
+			// Only berthd knows how much of the card a lease can use.
+			// Fall back to the reported capacity with older daemons.
+			size := fp.HotPeakBytes + besideHeadroom
+			if fp.LearnedBytes != nil {
+				size = *fp.LearnedBytes
+				if size == 0 {
+					return Bytes{Source: Measured, Why: "learn_size, peak plus headroom leaves no room to share, so the whole card"}
+				}
+			} else if size >= g.Total-min(g.Total, g.Baseline) {
+				return Bytes{Source: Measured, Why: "learn_size, its measured peak fills the card, so the whole card"}
+			}
+			return Bytes{Bytes: size, Source: Measured,
+				Why: fmt.Sprintf("learn_size: measured peak %d MiB + 512 MiB", fp.HotPeakBytes>>20)}
 		}
 	}
 	return Bytes{Source: Default, Why: "the whole card"}

@@ -31,6 +31,12 @@ func parkedAge(l *lease, now time.Time) float64 {
 
 // Status is a copy of the broker's view: the shape /v1/status serves.
 func (b *Broker) Status() proto.Status {
+	return b.StatusFor("")
+}
+
+// StatusFor also sizes a learned lease of engine from the same readings
+// as its footprint. An empty engine asks for ordinary status.
+func (b *Broker) StatusFor(engine string) proto.Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
@@ -45,7 +51,7 @@ func (b *Broker) Status() proto.Status {
 		Counters:    b.counters,
 		LastEvent:   b.cfg.Events.Last(),
 		Priority:    b.priorityStatus(now),
-		Footprints:  b.footprintStatus(),
+		Footprints:  b.footprintStatus(engine),
 		ParkedBytes: b.parkedRAM(),
 		ParkOff:     b.parkOff,
 	}

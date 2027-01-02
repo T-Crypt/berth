@@ -72,6 +72,9 @@ func (v contractView) Human(c *Context, ok bool) error {
 
 // contractSize is a contract size for people: MiB, or none when it carries no bytes.
 func contractSize(b contract.Bytes, none string) string {
+	if b.Source == contract.Unknown {
+		return "-"
+	}
 	if b.Bytes == 0 {
 		return none
 	}
@@ -103,7 +106,7 @@ func runContract(c *Context) int {
 		}
 	}
 
-	st, offline := contractStatus(*sock)
+	st, offline := statusForContract(*sock, entry)
 	if entry == nil && !knownTo(st, name) {
 		known := knownNames(cfg, st)
 		e := Failf("no engine named %q in berth.toml or berthd's status", name)
@@ -126,13 +129,21 @@ const statusTimeout = 5 * time.Second
 
 // contractStatus is berthd's status, or nil and why when it did not answer.
 func contractStatus(sock string) (*proto.Status, string) {
+	return statusForContract(sock, nil)
+}
+
+func statusForContract(sock string, e *config.Engine) (*proto.Status, string) {
+	req := proto.Msg{Op: proto.OpStatus}
+	if e != nil && e.LearnSize {
+		req.LearnSize, req.Card, req.Engine = true, e.GPU, e.Name
+	}
 	conn, raw, err := server.Dial(sock)
 	if err != nil {
 		return nil, err.Error()
 	}
 	defer raw.Close()
 	_ = raw.SetDeadline(time.Now().Add(statusTimeout))
-	if err := conn.Send(proto.Msg{Op: proto.OpStatus}); err != nil {
+	if err := conn.Send(req); err != nil {
 		return nil, err.Error()
 	}
 	m, err := conn.Recv()

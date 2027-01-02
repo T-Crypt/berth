@@ -139,3 +139,32 @@ func TestBuildSwitch(t *testing.T) {
 		}
 	}
 }
+
+// learn_size compares a run's peak plus 512 MiB to the card the engine
+// runs on. The node may list a smaller or larger card first.
+func TestLearnSizeUsesConfiguredCard(t *testing.T) {
+	st := card(proto.EngineFootprint{Engine: "e", HotPeakBytes: 7680 * mib})
+	st.GPUs = []proto.GPU{
+		{Card: "unused", Total: 32768 * mib},
+		{Card: "small", Scheduled: true, Total: 8256 * mib, Baseline: 64 * mib},
+		{Card: "large", Scheduled: true, Addr: "0000:09:00.0", Total: 24576 * mib},
+	}
+	check := func(key string, want uint64, source Source) {
+		t.Helper()
+		got := Build("e", &config.Engine{GPU: key, LearnSize: true}, st, nil).VRAM
+		if got.Bytes != want || got.Source != source {
+			t.Errorf("gpu %q: got %+v, want %d bytes (%s)", key, got, want, source)
+		}
+	}
+	check("", 0, Measured)
+	check("large", 8192*mib, Measured)
+	check("0000:09:00.0", 8192*mib, Measured)
+	check("00000000:09:00.0", 8192*mib, Measured)
+	st.GPUs[1], st.GPUs[2] = st.GPUs[2], st.GPUs[1]
+	check("", 8192*mib, Measured)
+	check("small", 0, Measured)
+	check("unused", 0, Unknown)
+	check("absent", 0, Unknown)
+	st.GPUs[1].APU = true
+	check("large", 0, Default)
+}

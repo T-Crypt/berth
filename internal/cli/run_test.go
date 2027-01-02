@@ -440,3 +440,35 @@ func TestRunRejectsSizesThatDoNotMatchTheCards(t *testing.T) {
 		t.Errorf("stderr = %q, want it to hold %q", errOut, want)
 	}
 }
+
+// A run flag can replace the entry's sizing method. Only two methods
+// chosen together on the command line still conflict.
+func TestRunOverridesTheSizingMethod(t *testing.T) {
+	dir := isolate(t)
+	cfg := filepath.Join(dir, "berth.toml")
+	const entry = "[[engine]]\nname = \"llama\"\ntype = \"llamacpp\"\nurl = \"http://127.0.0.1:8080\"\n"
+	for _, tc := range []struct {
+		setting string
+		flags   []string
+		want    string
+	}{
+		{"learn_size = true", []string{"--needs-mib", "8192"}, "--needs-mib overrides berth.toml learn_size = true for llama"},
+		{"learn_size = true", []string{"--needs-mib", "0"}, "--needs-mib overrides berth.toml learn_size = true for llama"},
+		{"needs_mib = 8192", []string{"--learn-size"}, "--learn-size overrides berth.toml needs_mib = 8192 for llama"},
+	} {
+		if err := os.WriteFile(cfg, []byte(entry+tc.setting+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// A valid request reaches the missing daemon and is refused there.
+		args := []string{"run", "--config", cfg, "--as", "llama", "--fail-closed"}
+		args = append(args, tc.flags...)
+		code, _, stderr := runCLI(t, append(args, "--", "true")...)
+		if code != runner.ExitRefused || strings.Count(stderr, tc.want) != 1 {
+			t.Errorf("%s with %v: exit %d, stderr %q", tc.setting, tc.flags, code, stderr)
+		}
+	}
+	code, _, stderr := runCLI(t, "run", "--config", cfg, "--as", "llama", "--fail-closed", "--learn-size", "--needs-mib", "4096", "--", "true")
+	if code != ExitSystem || !strings.Contains(stderr, "learn_size and needs_mib 4096 both size the lease") {
+		t.Errorf("explicit conflict: exit %d, stderr %q", code, stderr)
+	}
+}
