@@ -14,6 +14,8 @@ has a matching GitHub release whose body comes from its section below.
 ### Fixed
 
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
+- Smaller requests no longer jump an aged batch waiter after a booking or
+  the operator moves it to interactive or foreground.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an

@@ -454,13 +454,18 @@ func (l *lease) inTurn(now time.Time) bool {
 	return l.minTurn > 0 && !l.unused && now.Sub(l.granted) < l.minTurn
 }
 
+// An operator or booking can change the class of a waiter that already
+// aged. Its promotion and the exception for smaller jobs apply only
+// while it is a batch waiter.
+func (l *lease) agedBatch() bool { return l.aged && l.prio == Batch }
+
 // effectivePrio is the class a waiter ranks by: a batch waiter that waited
 // past its aging limit ranks as interactive, so a stream of later
 // interactive requests cannot starve it. It never lifts a waiter over
 // foreground or hold, and it does not change the class a granted holder
 // keeps.
 func (l *lease) effectivePrio() Priority {
-	if l.aged && l.prio == Batch {
+	if l.agedBatch() {
 		return Interactive
 	}
 	return l.prio
@@ -1364,7 +1369,7 @@ func (b *Broker) schedule(now time.Time) {
 			continue
 		}
 		b.tightenDraining(w)
-		if w.aged && len(victims) == 0 {
+		if w.agedBatch() && len(victims) == 0 {
 			// An aged batch waiter can reach a head no drain helps: a
 			// foreground, hold, pinned or training holder blocks it, or
 			// nothing it drains would fit it. Aging changes the order
