@@ -166,7 +166,13 @@ func (b *Broker) lendRoom(w *lease, budget cardBudget, drainable []*lease, now t
 	if w.needs == 0 {
 		return "", false // a whole-card waiter cannot take part of a card
 	}
-	short := sat(w.needs, budget.avail())
+	ceiling := budget.ceiling()
+	if w.needs > ceiling {
+		return "", false // even an empty card would fall short
+	}
+	// The holders may already owe the card memory if the baseline or
+	// their use grew. They must fit in what the waiter leaves them.
+	short := sat(budget.held, ceiling-w.needs)
 	if short == 0 {
 		return "", false // the fits-now branch answered already
 	}
@@ -207,9 +213,12 @@ func (b *Broker) lendRoom(w *lease, budget cardBudget, drainable []*lease, now t
 	return "", false
 }
 
+// lendMiB rounds a positive shortfall up to the engine's unit.
+func lendMiB(short uint64) uint64 { return 1 + (short-1)/gpu.MiB }
+
 // lendWhy is the line a waiter that is waiting on a lend is told.
 func lendWhy(h, w *lease, short uint64) string {
-	return fmt.Sprintf("waiting for %s to lend %d MiB", h.engine, short/gpu.MiB)
+	return fmt.Sprintf("waiting for %s to lend %d MiB", h.engine, lendMiB(short))
 }
 
 // askLend puts a lend on a holder's runner connection and marks the holder as
@@ -217,14 +226,15 @@ func lendWhy(h, w *lease, short uint64) string {
 // an engine's word never frees memory (rule 1).
 func (b *Broker) askLend(h, w *lease, short uint64, now time.Time) {
 	h.lend, h.lentTo, h.lendAsked = lending, w, now
-	h.lendAsk = &LendAsk{MiB: (short + gpu.MiB - 1) / gpu.MiB, FreeMiB: b.snap.Free / gpu.MiB, GPU: b.cardAddr}
+	mib := lendMiB(short)
+	h.lendAsk = &LendAsk{MiB: mib, FreeMiB: b.snap.Free / gpu.MiB, GPU: b.cardAddr}
 	select {
 	case h.lendSig <- struct{}{}:
 	default:
 	}
-	b.log.Info("lending", "lease", h.id, "engine", h.engine, "mib", short/gpu.MiB, "to", w.engine)
+	b.log.Info("lending", "lease", h.id, "engine", h.engine, "mib", mib, "to", w.engine)
 	b.emit(proto.Event{Kind: proto.EvLending, Lease: h.id, Engine: h.engine, Bytes: short,
-		Detail: fmt.Sprintf("%s lends %d MiB to %s", h.engine, short/gpu.MiB, w.engine)})
+		Detail: fmt.Sprintf("%s lends %d MiB to %s", h.engine, mib, w.engine)})
 }
 
 // failLend takes a lend that did not land off the holder: its waiter falls

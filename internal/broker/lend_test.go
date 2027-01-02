@@ -495,6 +495,49 @@ func TestLendAskRoundsTheShortfallUp(t *testing.T) {
 	if got := takeLend(t, holder).MiB; got != 4097 {
 		t.Fatalf("lend ask = %d MiB, want 4097: 4 GiB and 512 bytes", got)
 	}
+	if why := lastWaiting(b); !strings.Contains(why, "lend 4097 MiB") {
+		t.Errorf("wait reason = %q, want the rounded ask", why)
+	}
+	if e := event(t, b, proto.EvLending); e.Bytes != 4*GiB+512 || !strings.Contains(e.Detail, "lends 4097 MiB") {
+		t.Errorf("lending event = %+v, want the exact bytes and the rounded ask", e)
+	}
+}
+
+// The desktop takes 1 GiB after the two holders have filled their
+// budgets. Lending the incoming model's 4 GiB alone would leave it short.
+func TestLendCoversGrowthAfterGrant(t *testing.T) {
+	b, c, _ := setup(t, lendTree(100, 101, 200, 201))
+	render := must(t, acquire(b, Request{Engine: "render", Pinned: true, Needs: 16 * GiB}))
+	defer render.Release()
+	embed := must(t, acquire(b, Request{Engine: "embed", Priority: Batch, Needs: 8 * GiB, Lend: true}))
+	embed.Attach(100)
+	defer embed.Release()
+	observe := func(desktop, used uint64) {
+		c.used = desktop + used
+		c.set(gpu.Proc{PID: 101, Name: "embed", Used: used})
+		b.Tick(t.Context())
+	}
+	observe(GiB, 8*GiB)
+	chat := acquire(b, Request{Engine: "chat", Priority: Interactive, Needs: 4 * GiB})
+	if got := takeLend(t, embed).MiB; got != 5120 {
+		t.Fatalf("asked for %d MiB, want 5120", got)
+	}
+
+	embed.Lent("shrink", 5*GiB)
+	observe(GiB, 3*GiB)
+	granted(t, b, "chat", chat).Release()
+	noDrain(t, embed)
+	// Returning all 5 GiB has to wait for the desktop, too.
+	select {
+	case <-embed.Returns():
+		t.Fatal("returned the loan while still over budget")
+	default:
+	}
+	observe(0, 3*GiB)
+	if got := takeReturn(t, embed); got.ID != "shrink" {
+		t.Fatalf("return = %+v", got)
+	}
+	embed.Returned()
 }
 
 // An engine that reports more lent than its whole budget leaves it counting
