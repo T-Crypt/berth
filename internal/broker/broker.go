@@ -7,6 +7,7 @@
 package broker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1567,13 +1568,22 @@ func (b *Broker) sortQueue() {
 	b.sortQueueAt(b.now())
 }
 
+// compareClass is positive when a runs ahead of c by booking or
+// priority, before either the operator's bump or arrival breaks a tie.
+func (b *Broker) compareClass(a, c *lease, now time.Time) int {
+	if ar, cr := b.inRun(a, now), b.inRun(c, now); ar != cr {
+		if ar {
+			return 1
+		}
+		return -1
+	}
+	return cmp.Compare(a.effectivePrio(), c.effectivePrio())
+}
+
 func (b *Broker) sortQueueAt(now time.Time) {
 	sort.SliceStable(b.queue, func(i, j int) bool {
-		if ri, rj := b.inRun(b.queue[i], now), b.inRun(b.queue[j], now); ri != rj {
-			return ri
-		}
-		if pi, pj := b.queue[i].effectivePrio(), b.queue[j].effectivePrio(); pi != pj {
-			return pi > pj
+		if order := b.compareClass(b.queue[i], b.queue[j], now); order != 0 {
+			return order > 0
 		}
 		if b.queue[i].bumpedN != b.queue[j].bumpedN {
 			return b.queue[i].bumpedN > b.queue[j].bumpedN
