@@ -183,3 +183,62 @@ func TestDowntimeDrainsAndTakesNoNewWork(t *testing.T) {
 	b.Tick(context.Background())
 	granted(t, b, "chat", w.ch)
 }
+
+// A booking on gpu1 puts second first there. On gpu0 the two requests
+// still tie on class. Neither can start without both cards.
+func TestOneBookingBreaksAMultiCardTie(t *testing.T) {
+	for _, tc := range []struct {
+		kind             proto.BookingKind
+		engine, priority string
+	}{
+		{proto.BookRun, "second", "interactive"},
+		{proto.BookPriority, "second", "foreground"},
+		{proto.BookPriority, "first", "batch"},
+	} {
+		t.Run(string(tc.kind)+"-"+tc.priority, func(t *testing.T) {
+			bs := node(t, "gpu0", "gpu1")
+			for _, b := range bs {
+				b.nowFn = func() time.Time { return turnBase }
+			}
+			game := must(t, acquire(bs[0], Request{Engine: "game", Priority: Hold, Pinned: true}))
+			joined := make(chan struct{}, 2)
+			shareQueued = func(_, card string) {
+				if card == "gpu1" {
+					joined <- struct{}{}
+				}
+			}
+			t.Cleanup(func() { shareQueued = nil })
+			start := func(name string) chan gangResult {
+				ch := acquireAll(bs, Request{Engine: name, Priority: Interactive, Wait: time.Second})
+				select {
+				case <-joined:
+				case <-time.After(time.Second):
+					t.Fatal("did not join both queues")
+				}
+				return ch
+			}
+			first, second := start("first"), start("second")
+			x := book(bs[1], "b1", tc.kind, tc.engine, tc.priority, 0, time.Hour)
+			x.Card = "gpu1"
+			bs[1].SetBookings([]proto.Booking{x})
+			game.Release()
+			tickAll(bs)
+			finish := func(name string, ch chan gangResult) {
+				t.Helper()
+				r := <-ch
+				if r.err != nil || len(r.ls) != 2 {
+					t.Fatalf("%s: %d shares, %v", name, len(r.ls), r.err)
+				}
+				if row := leaseRow(t, bs[0], name); row.Booking != "" || row.Priority != "interactive" {
+					t.Fatalf("gpu1 booking changed gpu0: %+v", row)
+				}
+				for _, l := range r.ls {
+					l.Release()
+				}
+				tickAll(bs)
+			}
+			finish("second", second)
+			finish("first", first)
+		})
+	}
+}

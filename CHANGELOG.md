@@ -13,6 +13,8 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- Two requests for the same cards no longer wait on each other when a booking puts
+  one first on one card and they tie on priority on the others.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
 - A streamed request that started its engine now gets an error event when the engine then refuses

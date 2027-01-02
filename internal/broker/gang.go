@@ -9,9 +9,10 @@ package broker
 // share outranks. A share that fits takes nothing. It keeps the head of its
 // card's queue and pokes its gang, and the gang grants every share at once,
 // under every card's lock, only when each one still fits. So no card is held
-// idle while another is awaited. Two gangs never wait on each other: the one
-// that arrived first stands ahead of the other on every card, and a gang
-// takes the cards' locks in card-name order.
+// idle while another is awaited. Two gangs normally break a tie
+// by arrival. When a booking puts one ahead on a shared card, the other
+// cannot go first on the remaining ties. A gang takes the cards' locks in
+// card-name order.
 
 import (
 	"context"
@@ -46,15 +47,35 @@ func (g *gang) poke() {
 	}
 }
 
+// noteBooking records the gangs a booking puts behind this share.
+// Read only this card's queue under its lock. Another gang may still be
+// adding shares on other cards.
+func (s share) noteBooking(behind map[*gang]bool, now time.Time) {
+	if len(s.b.bookings) == 0 {
+		return
+	}
+	for _, w := range s.b.queue {
+		if w.gang == nil || w.gang == s.l.gang || (s.l.booking == "" && w.booking == "") {
+			continue
+		}
+		if s.b.compareClass(s.l, w, now) > 0 {
+			behind[w.gang] = true
+		}
+	}
+}
+
 // shareFits rechecks the share's turn under all the cards' locks. As in
 // schedule, a waiter outside its window steps aside, and an aged waiter
 // that no drain can help lets a smaller request through.
-func (b *Broker) shareFits(l *lease, now time.Time) bool {
-	b.applyBookings(now)
-	b.ageWaiters(now)
-	b.sortQueueAt(now)
+func (b *Broker) shareFits(l *lease, behind map[*gang]bool, now time.Time) bool {
 	for _, w := range b.queue {
 		if !w.window.Contains(now) {
+			continue
+		}
+		// An earlier gang cannot use this place if it must wait for us
+		// on another card. Only yield an arrival tie, never a higher
+		// class, an operator's bump or a single-card request.
+		if behind[w.gang] && w.bumpedN == l.bumpedN && b.compareClass(w, l, now) == 0 {
 			continue
 		}
 		if w != l && !w.aged {
@@ -83,12 +104,19 @@ func (g *gang) commit() bool {
 	}()
 	// A window or booking can change while we wait for the last lock.
 	now := g.shares[0].b.now()
+	behind := make(map[*gang]bool)
 	for _, s := range g.shares {
 		b := s.b
 		if b.cardState != "" || b.observationWait(now) != "" || b.reattaching(now) > 0 {
 			return false
 		}
-		if !b.shareFits(s.l, now) {
+		b.applyBookings(now)
+		b.ageWaiters(now)
+		b.sortQueueAt(now)
+		s.noteBooking(behind, now)
+	}
+	for _, s := range g.shares {
+		if !s.b.shareFits(s.l, behind, now) {
 			return false
 		}
 	}
