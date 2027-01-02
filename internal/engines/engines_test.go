@@ -69,6 +69,52 @@ func TestLlamaSwapFollowsUpstreamsAndComputesRates(t *testing.T) {
 	}
 }
 
+// A router stays up when its child's metrics endpoint misses a read.
+// The next total is a new baseline, even if the same model is ready.
+func TestLlamaSwapMetricsGap(t *testing.T) {
+	var tokens atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/running":
+			fmt.Fprintf(w, `{"running":[{"model":"orchard","state":"ready","proxy":"http://%s"}]}`, r.Host)
+		case "/metrics":
+			n := tokens.Load()
+			if n < 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprintf(w, "llamacpp:tokens_predicted_total %d\nllamacpp:tokens_predicted_seconds_total %d\n", n, n/100)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	w := &Watcher{Engines: []config.Engine{{Name: "pool", Type: "llama-swap", URL: srv.URL}}}
+	for _, tc := range []struct {
+		tokens int64
+		rate   float64
+	}{
+		{1000, 0}, {1500, 100}, {-1, 0}, {1500, 0}, {1600, 100},
+	} {
+		tokens.Store(tc.tokens)
+		w.Poll(t.Context())
+		e := w.Snapshot()[0]
+		if !e.Up || e.MetricsReported != (tc.tokens >= 0) {
+			t.Fatalf("tokens %d: up=%v reported=%v", tc.tokens, e.Up, e.MetricsReported)
+		}
+		if e.DecodeTPS != tc.rate {
+			t.Errorf("tokens %d: decode = %g, want %g", tc.tokens, e.DecodeTPS, tc.rate)
+		}
+	}
+	in := w.Insights(w.Snapshot()[0].At)
+	if in == nil || len(in.Leaderboard) != 1 {
+		t.Fatal("missing model")
+	}
+	if n := in.Leaderboard[0].Output; n != 600 {
+		t.Errorf("leaderboard output = %g, want 600", n)
+	}
+}
+
 // llama-swap starts llama-server without --metrics, so the proxy answers 501:
 // the engine stays up with its model listed and the counters read unreported,
 // never a measured zero.
@@ -98,6 +144,50 @@ func TestLlamaSwapWithoutMetrics(t *testing.T) {
 	}
 	if e.Metrics.OutputTokens != 0 || e.MetricsReported {
 		t.Fatalf("metrics = %+v reported = %v, want zero counters unreported", e.Metrics, e.MetricsReported)
+	}
+}
+
+// A router can report counters on every poll even though one child
+// missed a read. Its old tokens must not appear as fresh output.
+func TestLlamaSwapPartialMetrics(t *testing.T) {
+	var step atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := step.Load()
+		switch r.URL.Path {
+		case "/running":
+			a := fmt.Sprintf(`{"model":"a","state":"ready","proxy":"http://%s/a"}`, r.Host)
+			b := fmt.Sprintf(`{"model":"b","state":"ready","proxy":"http://%s/b"}`, r.Host)
+			if i == 4 {
+				a, b = b, a
+			}
+			fmt.Fprintf(w, `{"running":[%s,%s]}`, a, b)
+		case "/a/metrics":
+			fmt.Fprint(w, "llamacpp:tokens_predicted_total 100\nllamacpp:tokens_predicted_seconds_total 10\n")
+		case "/b/metrics":
+			if i == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			n := max(i-2, 0)
+			fmt.Fprintf(w, "llamacpp:tokens_predicted_total %d\nllamacpp:tokens_predicted_seconds_total %d\n", 1000+20*n, 20+n)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	w := &Watcher{Engines: []config.Engine{{Name: "pool", Type: "llama-swap", URL: srv.URL}}}
+	for i, tc := range []struct{ sum, rate float64 }{
+		{1100, 0}, {100, 0}, {1100, 0}, {1120, 20}, {1140, 20},
+	} {
+		step.Store(int64(i))
+		w.Poll(t.Context())
+		e := w.Snapshot()[0]
+		if !e.Up || !e.MetricsReported || len(e.Models) != 2 || e.Metrics.OutputTokens != tc.sum {
+			t.Fatalf("sample %d: %+v", i, e)
+		}
+		if e.DecodeTPS != tc.rate {
+			t.Errorf("sample %d: decode = %g, want %g", i, e.DecodeTPS, tc.rate)
+		}
 	}
 }
 

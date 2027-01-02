@@ -25,6 +25,9 @@ func yield(conn *proto.Conn, log *slog.Logger, req proto.Msg, n *node.Node) {
 	}
 	// Resume says the end queued a parked engine: the caller waits for its
 	// lease.resumed before the job may load onto the card again.
-	resumed := req.Yield == 0 && n.Resume(req.Engine, false) == nil
-	reply(conn, log, proto.Msg{Op: proto.OpYield, Engine: req.Engine, Yield: req.Yield, Leases: ids, Resume: resumed})
+	var wakeID uint64
+	if req.Yield == 0 {
+		wakeID, _ = n.ResumeWithID(req.Engine, false)
+	}
+	reply(conn, log, proto.Msg{Op: proto.OpYield, Engine: req.Engine, Yield: req.Yield, Leases: ids, Resume: wakeID != 0, WakeID: wakeID})
 }

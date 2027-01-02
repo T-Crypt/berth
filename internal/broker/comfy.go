@@ -33,23 +33,27 @@ const (
 )
 
 // comfySquat reports what unprotected ComfyUI runs hold right now, and
-// which configured engines those are. An idle unloaded server stays under
-// comfySquatMin and never blocks a grant.
-func (b *Broker) comfySquat() (uint64, []ComfyEngine) {
+// which configured engines those are. Count every worker but ask each
+// server once. The card bounds the total just as it does for admission.
+func (b *Broker) comfySquat(total uint64) (uint64, []ComfyEngine) {
 	if len(b.cfg.Comfy) == 0 {
 		return 0, nil
 	}
 	var n uint64
 	var squat []ComfyEngine
 	for _, e := range b.cfg.Comfy {
+		var used uint64
 		for _, s := range b.squatters {
-			if s.run == e.Name && s.proc.Used > 0 {
-				n += s.proc.Used
-				squat = append(squat, e)
-				break
+			if s.run == e.Name {
+				used += s.proc.Used
 			}
 		}
+		if used > 0 {
+			n += used
+			squat = append(squat, e)
+		}
 	}
+	n = min(n, total)
 	if n < comfySquatMin {
 		return 0, nil
 	}
