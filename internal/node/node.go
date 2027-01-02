@@ -133,11 +133,18 @@ func View(st *proto.Status, key string) *proto.Status {
 			v.Claims[i].Active, v.Claims[i].Lease = false, ""
 		}
 	}
+	count := scheduled(st.GPUs)
 	v.Passthrough = inVM(v.GPUs)
+	// Older daemons report passthrough only on the status. With one
+	// scheduled card we know which card it belongs to.
+	if count == 1 && v.Passthrough == nil {
+		v.Passthrough = st.Passthrough
+	}
+
 	// A view of some cards carries only their probe errors. One that keeps
 	// every card keeps the status's own, which a berthd older than per-card
 	// errors fills in alone.
-	if len(v.GPUs) < scheduled(st.GPUs) {
+	if len(v.GPUs) < count {
 		var errs []string
 		for _, g := range v.GPUs {
 			if g.ProbeErr != "" {

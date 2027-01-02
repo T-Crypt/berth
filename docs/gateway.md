@@ -561,7 +561,8 @@ window     = "23:00-07:00"         # optional: hold the engine to these hours
 - On a machine with more than one card, the card is the one the entry's `gpu` names (the first card when it names
   none). A lease, a waiter or a stowaway on another card does not keep it out. A running claimed app does, because a
   claim holds every card unless its `gpu` names other cards.
-- A background engine needs `start`, runs at `batch` only, and needs no `serves`.
+- A background engine needs `start`, runs at `batch` and needs no `serves`. Starting the same entry with
+  `berth run --as` also defaults to `batch`. An explicit `--priority` overrides it for that run.
 
 An engine whose work needs a sidecar runs the same way as a Compose project. Set `compose` instead
 of `container` and the lease covers every container of the project, so a second CUDA service is its
@@ -709,7 +710,9 @@ The default fail-open policy and native parking path remain unchanged.
 ## End a ComfyUI session
 
 `exit_comfyui_idle = true` (or `--exit-comfyui-idle`) releases a run after
-its first completed job. Existing history does not count as new work.
+its first completed job. Existing history does not count as new work. Deleting the newest
+record can reveal an older job. When its completion time is available, Berth checks that
+it belongs to this session. Without timestamps, Berth uses the change of job ID.
 `exit_comfyui_idle_after` (or `--exit-comfyui-idle-after`) also releases a
 session that receives no work; zero leaves that wait without a deadline.
 These options require `drain_comfyui` and cannot combine with `keep_comfyui_up`.
