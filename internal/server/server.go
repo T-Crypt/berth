@@ -377,9 +377,9 @@ func hold(ctx context.Context, conn *proto.Conn, req proto.Msg, n *node.Node, fi
 			case m.Op == proto.OpLendFailed:
 				lease.LendFailed(m.Reason)
 			case m.Op == proto.OpReturned:
-				lease.Returned()
+				lease.Returned(m.LendID)
 			case m.Op == proto.OpReturnFailed:
-				lease.ReturnFailed(m.Reason, m.Retry)
+				lease.ReturnFailed(m.LendID, m.Reason, m.Retry)
 			case m.Op == proto.OpAttach && m.PID > 0:
 				lease.Attach(m.PID)
 				log.Info("attached", "lease", lease.ID(), "pid", m.PID)

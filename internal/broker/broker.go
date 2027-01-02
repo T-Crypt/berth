@@ -1077,7 +1077,7 @@ func (b *Broker) Tick(ctx context.Context) {
 				b.foldFootprint(l, now)
 				b.foldRAMPeak(l)
 				b.emit(proto.Event{Kind: proto.EvFreed, Lease: key, Engine: l.engine, Bytes: l.peak})
-				b.lendFreed(l) // a holder lending to this lease takes its memory back now
+				b.dropLend(l, "freed the card")
 				b.noteUnlisted(l, now)
 				delete(b.leases, key)
 			} else if l.state == releasing && now.Sub(l.released) > b.cfg.ReleaseGrace {
@@ -1432,9 +1432,11 @@ func (b *Broker) drain(l *lease, why string, maxWait time.Duration) {
 	}
 	l.beginDrain()
 	l.drainMax = maxWait
-	// Its memory goes with the drain: an open lend is dropped, and
-	// never asked back, since the borrower still holds it (rule 2).
-	b.clearLend(l, "it is draining")
+	// A refused drain keeps the engine serving with its confirmed lend.
+	// Keep that ticket until the runner releases the lease or parks.
+	if l.lend != lent {
+		b.clearLend(l, "it is draining")
+	}
 	l.sendDrain(Drain{Reason: why, MaxWait: maxWait})
 	b.log.Info("draining", "lease", l.id, "engine", l.engine, "why", why)
 	b.counters.Drains++
@@ -1582,7 +1584,9 @@ func (b *Broker) budget(l *lease) uint64 {
 	} else {
 		held = max(l.needs, l.used())
 	}
-	if l.lend == lent {
+	// Keep the full budget while a drain is pending. A ticket saved for
+	// a possible refusal is no reason to grant another lease.
+	if l.state == active && l.lend == lent {
 		// A confirmed lend is memory the engine handed to a borrower and
 		// cannot use until it takes it back (docs/design.md rule 2), so it
 		// stops counting here. What the driver still measures under this
@@ -2085,8 +2089,11 @@ func (b *Broker) beginRelease(x *lease, now time.Time, announce bool) {
 	// A resumed lease waits in the queue while it is still a lease; once
 	// released it must never be granted.
 	b.queue = slices.DeleteFunc(b.queue, func(q *lease) bool { return q == x })
-	// A released holder's memory goes with it: an open lend is dropped, and
-	// the engine is asked to take the memory back when it has a ticket.
+	if x.awaitingGrant() {
+		// A queued wake has no Acquire to abandon its borrower's place.
+		b.dropLend(x, "released while waiting")
+	}
+	// A released holder's own lend goes with its memory.
 	b.clearLend(x, "it released")
 	if x.wakeID != 0 {
 		b.refuseWake(x, x.engine+" was released before the wake completed")
@@ -2106,7 +2113,7 @@ func (b *Broker) beginRelease(x *lease, now time.Time, announce bool) {
 	if nothing {
 		b.counters.VRAMHandedOff += x.peak
 		b.emit(proto.Event{Kind: proto.EvFreed, Lease: x.id, Engine: x.engine, Bytes: x.peak})
-		b.lendFreed(x)
+		b.dropLend(x, "freed the card")
 		delete(b.leases, x.id)
 	}
 }

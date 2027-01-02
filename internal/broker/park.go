@@ -344,6 +344,11 @@ func (b *Broker) Park(id string) (bool, string) {
 	if l.wakeID != 0 {
 		b.refuseWake(l, l.engine+" was parked again before the wake completed")
 	}
+	// The runner has passed its drain boundary. A parked engine and
+	// a lending engine are mutually exclusive (docs/design.md).
+	if l.lend == lent {
+		b.clearLend(l, "it is parking")
+	}
 	l.state = parking
 	// The grace runs from this park's own call. A lease that parked
 	// before still carries that call's stamps, and a park that takes
