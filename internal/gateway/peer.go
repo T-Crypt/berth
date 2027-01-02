@@ -68,7 +68,7 @@ func (g *Gateway) peerList(ctx context.Context, p Peer) []string {
 	if g.lists == nil {
 		g.lists = map[string]cached{}
 	}
-	g.lists[key] = cached{time.Now(), out}
+	g.lists[key] = cached{at: time.Now(), models: out}
 	g.mu.Unlock()
 	return out
 }

@@ -59,7 +59,7 @@ type boardModel struct {
 }
 
 func (g *Gateway) board(w http.ResponseWriter, r *http.Request) {
-	status := g.nodeStatus()
+	status := g.engineStatus()
 	rows := g.guiRows(r.Context(), status)
 	listed := map[string][]string{}
 	live := map[string]map[string]string{}
@@ -72,6 +72,12 @@ func (g *Gateway) board(w http.ResponseWriter, r *http.Request) {
 					live[e.Name] = states
 				}
 			}
+		} else if r.Context().Err() == nil {
+			// The board probes the engine itself and can see a stop
+			// before the next daemon poll.
+			g.mu.Lock()
+			delete(g.catalogs, e.URL)
+			g.mu.Unlock()
 		}
 		if len(listed[e.Name]) == 0 {
 			listed[e.Name] = e.Serves
