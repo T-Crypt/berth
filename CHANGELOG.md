@@ -13,6 +13,8 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
+- `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)
