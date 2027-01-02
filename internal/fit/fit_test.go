@@ -134,6 +134,31 @@ func TestRankOrdersByPath(t *testing.T) {
 	})
 }
 
+// A live catalog can list a model parked by another router. Its
+// lease can only resume on the card where it was parked.
+func TestRankChecksTheCardOfAParkedModel(t *testing.T) {
+	st := &proto.Status{
+		GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+		Leases: []proto.Lease{
+			{Engine: "orchard", Group: "east", Card: "gpu1", State: "parked"},
+			{Engine: "fern", Group: "west", Card: "gpu0", State: "active"},
+		},
+	}
+	for _, tc := range []struct {
+		gpu  string
+		path Path
+		tier swapcost.Tier
+	}{
+		{"gpu0", Drain, swapcost.Cold}, {"gpu1", Resume, swapcost.Warm},
+	} {
+		model := &config.Engine{Name: "orchard", GPU: tc.gpu}
+		pick := Rank(st, []*config.Engine{model}, nil)[0]
+		if pick.Path != tc.path || pick.Tier != tc.tier {
+			t.Errorf("%s got %s/%s, want %s/%s", tc.gpu, pick.Path, pick.Tier, tc.path, tc.tier)
+		}
+	}
+}
+
 // The card is free only when nothing holds, uses or waits for it and it
 // serves this machine.
 func TestCardFree(t *testing.T) {

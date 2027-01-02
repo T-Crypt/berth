@@ -85,7 +85,13 @@ wait on `GET /v1/berth/wait?model=assistant`. The gateway sends the engine
 its own model name and passes responses (including streams) through as is.
 To switch, move the alias to the new engine and point it at a name in that
 engine's `serves`. Aliases follow the same per-card uniqueness rule as
-`serves` and cannot point to another alias.
+`serves` and cannot point to another alias. Run `berth fit assistant --explain`
+to compare the cards that serve this name directly or through an alias.
+An exact engine name still selects that engine first.
+
+When a prompt is too long, the gateway
+checks alternatives using the name you sent. It resolves that name separately
+on each engine to find the relevant context window.
 
 For each request the gateway:
 
@@ -468,6 +474,8 @@ A client that works on gpu1 sets its base URL to `http://127.0.0.1:9799/cards/gp
 card.
 
 A request without the prefix picks the card itself. An engine that is up and lists the model answers first.
+For a model known only through a live list, `berth fit` and the gateway skip engines that are parked,
+draining, parking or releasing their leases.
 Otherwise the gateway takes the card that costs least to reach, in this order:
 
 1. the card where the model's engine is parked in RAM;
@@ -483,6 +491,10 @@ Two cards of the same rank go to the entry that comes first in `berth.toml`.
 - A model no engine on that card serves answers `404` naming the card.
 - An engine berthd finds that has no entry in `berth.toml` belongs to no card here, so only the plain `/v1` URL
   reaches it.
+
+If the gateway refuses a prompt with `context_exceeded`, it can name another engine for the model.
+It skips engines whose reported context window is smaller than the counted prompt. A configured
+engine with an unknown window can still be suggested. The chat template may need more tokens.
 
 ## Models on another machine
 

@@ -6,6 +6,7 @@
 package gateway
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,5 +108,40 @@ func TestGatewayHoldsARequestWhileItsEngineDrains(t *testing.T) {
 	}
 	if n := served.Load(); n != 1 {
 		t.Fatalf("the engine served %d request(s), want 1", n)
+	}
+}
+
+// A model behind a router on gpu0 can have the name of an engine
+// serving on gpu1. Only a lease on that engine's cards can hide it.
+func TestLiveEngineChecksItsOwnCards(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"orchard"}]}`)
+	}))
+	defer backend.Close()
+	var st atomic.Pointer[proto.Status]
+	e := config.Engine{Name: "garden", URL: backend.URL, Type: "llamacpp", GPU: "0000:09:00.0"}
+	g := &Gateway{Socket: liveStatusDaemon(t, &st), Engines: []config.Engine{e}}
+	set := func(card, state string) {
+		st.Store(&proto.Status{
+			GPUs:    []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Addr: e.GPU, Scheduled: true}},
+			Engines: []proto.Engine{{Name: e.Name, URL: e.URL, Type: e.Type, Up: true}},
+			Leases:  []proto.Lease{{Card: card, Engine: e.Name, Group: "west", State: state}},
+		})
+	}
+	for _, state := range []string{"parked", "draining"} {
+		set("gpu0", state)
+		if got, ok := g.resolve(t.Context(), "orchard", "gpu1"); !ok || !got.live || got.url != backend.URL {
+			t.Errorf("%s on gpu0 hid the live model on gpu1", state)
+		}
+		set("gpu1", state)
+		if _, ok := g.resolve(t.Context(), "orchard", "gpu1"); ok {
+			t.Errorf("routed to a %s engine on its own card", state)
+		}
+	}
+	set("gpu0", "draining")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := g.ensure(ctx, &e, false); err != nil {
+		t.Errorf("start waited for another card: %v", err)
 	}
 }

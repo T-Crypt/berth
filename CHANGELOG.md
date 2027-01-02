@@ -27,6 +27,9 @@ has a matching GitHub release whose body comes from its section below.
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
 - The gateway test for queue position no longer races the lease timeout.
+- A parked or departing model no longer hides a live engine of the same name on another card.
+  The gateway and `berth fit` resolve aliases on each engine, and context hints skip alternatives
+  known to be too small for the prompt.
 
 ## [v0.8.1] - 2026-12-27
 

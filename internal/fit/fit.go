@@ -70,7 +70,7 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 	switch {
 	case running(v, e.Name):
 		c.Path, c.Tier, c.Why = Running, swapcost.Hot, "already on the card"
-	case Parked(st, e.Name):
+	case Parked(v, e.Name):
 		c.Path, c.Tier, c.Why = Resume, swapcost.Warm, "parked in RAM"
 	case CardFree(v):
 		c.Path, c.Why = Free, "the card is free"

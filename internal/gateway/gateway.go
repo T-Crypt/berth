@@ -475,6 +475,32 @@ func (g *Gateway) engineOn(st *proto.Status, name, card string) bool {
 	return e != nil && st != nil && slices.Contains(node.CardsOf(st, e.GPU), card)
 }
 
+// leaseState checks the configured cards for this endpoint. A model
+// under a router on another card can have the engine's name. Keep the
+// node-wide check for discovered engines and unknown card assignments.
+func (g *Gateway) leaseState(st *proto.Status, name, base string) (parked, leaving bool) {
+	parked, leaving = fit.Parked(st, name), fit.Leaving(st, name)
+	if !parked && !leaving {
+		return false, false
+	}
+	e := g.engineByName(name)
+	if e != nil && strings.TrimRight(e.URL, "/") == strings.TrimRight(base, "/") {
+		if v := node.View(st, e.GPU); v != nil {
+			return fit.Parked(v, name), fit.Leaving(v, name)
+		}
+	}
+	return parked, leaving
+}
+
+// nativeModel resolves a client name on one engine. The same alias
+// can point to a different model on another card.
+func nativeModel(entry *config.Engine, model string) string {
+	if entry != nil && entry.Aliases[model] != "" {
+		return entry.Aliases[model]
+	}
+	return model
+}
+
 // resolve finds the engine for model, on card when one is named: an engine
 // that is up and lists it first (it loads the model itself, under its own
 // leases), else a configured engine that serves it and can be started.
@@ -483,12 +509,12 @@ func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool
 	for _, e := range g.live() {
 		// A parked engine answers its list with the weights in RAM; the
 		// resume, not the list, says when it may be proxied.
-		if e.Up && g.engineOn(st, e.Name, card) && !fit.Parked(st, e.Name) && !fit.Leaving(st, e.Name) {
-			t := target{url: e.URL, live: true}
-			name := model
-			if entry := g.engineEntry(t); entry != nil && entry.Aliases[model] != "" {
-				name = entry.Aliases[model]
+		if e.Up && g.engineOn(st, e.Name, card) {
+			if parked, leaving := g.leaseState(st, e.Name, e.URL); parked || leaving {
+				continue
 			}
+			t := target{url: e.URL, live: true}
+			name := nativeModel(g.engineEntry(t), model)
 			if slices.Contains(g.listed(ctx, e.URL), name) {
 				return t, true
 			}
@@ -793,7 +819,9 @@ func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, anthro
 // tokenizer, and the request is refused only when that count is over the
 // window. A window of 0 means the engine reported none and the request
 // passes. It answers the request itself and returns false when it refuses.
-func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target, model string, body []byte, engines []proto.Engine, anthropic bool) bool {
+// Count with the selected model, but use the client's requested name
+// when looking for another engine.
+func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target, requested, model string, body []byte, engines []proto.Engine, anthropic bool) bool {
 	if !t.live {
 		return true
 	}
@@ -816,7 +844,7 @@ func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target
 		return true
 	}
 	msg := fmt.Sprintf("the prompt is %d tokens, and %s has a context window of %d tokens", tokens, name, window)
-	if alt := g.contextAlternative(ctx, t, model, window, engines); alt != "" {
+	if alt := g.contextAlternative(ctx, t, requested, tokens, engines); alt != "" {
 		msg += "; " + alt
 	}
 	apiErrorFor(w, http.StatusBadRequest, "context_exceeded", msg, anthropic)
@@ -889,26 +917,33 @@ func liveWindow(url, model string, engines []proto.Engine) (int, string) {
 	return 0, ""
 }
 
-// contextAlternative names another way to run model when one has more room: a
-// live engine that lists the model with a larger window, else a configured
-// engine that serves it. It is empty when there is none. The listing call can
-// reach another engine, so it only runs on the refusal path.
-func (g *Gateway) contextAlternative(ctx context.Context, t target, model string, window int, engines []proto.Engine) string {
+// contextAlternative looks for a live copy whose window covers the
+// counted prompt. A configured engine can also be worth trying when its
+// window is unknown. Only a refusal needs to ask another engine for a list.
+func (g *Gateway) contextAlternative(ctx context.Context, t target, model string, tokens int, engines []proto.Engine) string {
 	want := strings.TrimRight(t.url, "/")
 	for _, e := range engines {
 		if !e.Up || strings.TrimRight(e.URL, "/") == want {
 			continue
 		}
-		alt, _ := liveWindow(e.URL, model, engines)
-		if alt > window && slices.Contains(g.listed(ctx, e.URL), model) {
+		native := nativeModel(g.engineEntry(target{url: e.URL}), model)
+		alt, _ := liveWindow(e.URL, native, engines)
+		if alt >= tokens && slices.Contains(g.listed(ctx, e.URL), native) {
+			if native != model {
+				return fmt.Sprintf("%s serves %q as %q with a %d-token window", e.Name, model, native, alt)
+			}
 			return fmt.Sprintf("%s lists %q with a %d-token window", e.Name, model, alt)
 		}
 	}
 	for i := range g.Engines {
 		e := &g.Engines[i]
-		if strings.TrimRight(e.URL, "/") != want && slices.Contains(e.Serves, model) {
-			return fmt.Sprintf("the configured engine %s serves %q", e.Name, model)
+		if strings.TrimRight(e.URL, "/") == want || (!slices.Contains(e.Serves, model) && e.Aliases[model] == "") {
+			continue
 		}
+		if alt, _ := liveWindow(e.URL, nativeModel(e, model), engines); alt > 0 && alt < tokens {
+			continue
+		}
+		return fmt.Sprintf("the configured engine %s serves %q", e.Name, model)
 	}
 	return ""
 }
@@ -1008,11 +1043,12 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve first: the same client name may map to different models on different cards.
 	entry := g.engineEntry(t)
-	if entry != nil && entry.Aliases[req.Model] != "" {
-		req.Model = entry.Aliases[req.Model]
+	requested := req.Model
+	req.Model = nativeModel(entry, requested)
+	if req.Model != requested {
 		body = rewriteModel(body, req.Model)
 	}
-	if !g.preflight(r.Context(), w, t, req.Model, body, g.live(), anthropic) {
+	if !g.preflight(r.Context(), w, t, requested, req.Model, body, g.live(), anthropic) {
 		return
 	}
 	preamble := false
@@ -1218,7 +1254,10 @@ func (g *Gateway) startFailed(ctx context.Context, w http.ResponseWriter, engine
 func (g *Gateway) comfyTarget(ctx context.Context) (target, bool) {
 	st := g.nodeStatus()
 	for _, e := range g.live() {
-		if e.Up && e.Type == "comfyui" && !fit.Parked(st, e.Name) && g.comfyAnswers(ctx, e.URL) {
+		if !e.Up || e.Type != "comfyui" {
+			continue
+		}
+		if parked, _ := g.leaseState(st, e.Name, e.URL); !parked && g.comfyAnswers(ctx, e.URL) {
 			return target{url: e.URL, live: true}, true
 		}
 	}
@@ -1352,7 +1391,10 @@ func (g *Gateway) ensure(ctx context.Context, e *config.Engine, switched bool) e
 	}
 	// A draining engine answers until it stops: the request waits for the
 	// lease to settle, active again or gone and started anew.
-	for fit.Leaving(g.nodeStatus(), e.Name) {
+	for {
+		if _, leaving := g.leaseState(g.nodeStatus(), e.Name, e.URL); !leaving {
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
