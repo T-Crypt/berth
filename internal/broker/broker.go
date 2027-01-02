@@ -1330,6 +1330,12 @@ func (b *Broker) schedule(now time.Time) {
 	// steps out of line until they open and holds up nobody behind it.
 	var later []*lease
 	b.queue = slices.DeleteFunc(b.queue, func(w *lease) bool {
+		if w.gang != nil && w.gang.stopped() {
+			// AcquireAll may still be reporting a wait. A withdrawn
+			// share must neither drain a holder nor block another gang.
+			b.dropLend(w, "it gave up waiting")
+			return true
+		}
 		if w.window.Contains(now) {
 			return false
 		}
@@ -2348,7 +2354,7 @@ func (b *Broker) training() *lease {
 		}
 	}
 	for _, l := range b.queue {
-		if l.training {
+		if l.training && (l.gang == nil || !l.gang.stopped()) {
 			return l
 		}
 	}
@@ -2403,6 +2409,11 @@ func (b *Broker) refuseQueued(w *lease, why string) {
 		w.state, w.resumed, w.lastWait = parked, false, ""
 		b.oomFirst(w)
 		b.refuseWake(w, why)
+		return
+	}
+	// The refusal applies to every share, including those still joining.
+	if w.gang != nil {
+		w.gang.stop(errors.New(why))
 		return
 	}
 	select {

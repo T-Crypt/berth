@@ -13,6 +13,11 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A withdrawn multi-card request stops joining queues and asking holders to
+  drain on its other cards.
+- A multi-card wait expires on all its cards even while the client is still reading a wait notification.
+- A job behind a canceled or expired multi-card request can start on a free card
+  without waiting for the next driver poll or a slow client.
 - Berth counts all of a ComfyUI server's workers before asking it to unload, up to the memory the card reports in use.
 - Removing a ComfyUI history entry no longer ends an idle session when the next visible job finished before the run started.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.

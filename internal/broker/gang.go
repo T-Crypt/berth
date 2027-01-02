@@ -38,6 +38,28 @@ type gang struct {
 	cards  []*Broker // in card-name order
 	shares []share   // queued in the same order
 	kick   chan struct{}
+	done   <-chan struct{}
+	stop   context.CancelCauseFunc
+}
+
+// stopped is visible on every card before Queue or lockOut returns, even
+// while AcquireAll is joining the other queues or reporting a wait.
+func (g *gang) stopped() bool {
+	select {
+	case <-g.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// schedule gives each card a turn once the gang has finished joining.
+func (g *gang) schedule() {
+	for _, s := range g.shares {
+		s.b.mu.Lock()
+		s.b.schedule(s.b.now())
+		s.b.mu.Unlock()
+	}
 }
 
 // switchTo reaches one queued lease, including any cards it has yet to
@@ -102,6 +124,9 @@ func (g *gang) commit() bool {
 			g.shares[i].b.mu.Unlock()
 		}
 	}()
+	if g.stopped() {
+		return false
+	}
 	// A window or booking can change while we wait for the last lock.
 	now := g.shares[0].b.now()
 	for _, s := range g.shares {
@@ -152,13 +177,16 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 	}
 	id := fmt.Sprintf("%s-%d", r.Engine, sorted[0].cfg.IDs.Add(1))
 	arrived := sorted[0].cfg.Seq.Add(1)
-	g := &gang{cards: sorted, kick: make(chan struct{}, 1)}
+	waiting, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	g := &gang{cards: sorted, kick: make(chan struct{}, 1), done: waiting.Done(), stop: stop}
 	waits := make(chan string, 8)
-	locked := make(chan string, len(sorted))
-	done := make(chan struct{})
-	defer close(done)
 	for _, b := range sorted {
 		b.mu.Lock()
+		if g.stopped() {
+			b.mu.Unlock()
+			break
+		}
 		l := newLease(id, per[b], b.now())
 		l.arrivedN, l.gang = arrived, g
 		if len(g.shares) > 0 {
@@ -184,35 +212,29 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 				case why := <-l.waitCh:
 					select {
 					case waits <- b.cfg.Card + ": " + why:
-					case <-done:
+					case <-g.done:
 						return
 					}
-				case why := <-l.lockCh:
-					select {
-					case locked <- why:
-					case <-done:
-					}
-					return
-				case <-done:
+				case <-g.done:
 					return
 				}
 			}
 		}()
 	}
-	for _, s := range g.shares {
-		s.b.mu.Lock()
-		s.b.schedule(s.b.now())
-		s.b.mu.Unlock()
-	}
+	g.schedule()
 
-	wait := sorted[0].waitFor(r)
-	var timeout <-chan time.Time
-	if wait > 0 {
-		timer := time.NewTimer(wait)
+	if wait := sorted[0].waitFor(r); wait > 0 {
+		// Expire every share even while onWait is writing to the client.
+		timer := time.AfterFunc(wait, func() {
+			stop(fmt.Errorf("gave up after %s", wait))
+		})
 		defer timer.Stop()
-		timeout = timer.C
 	}
 	giveUp := func(why string) error {
+		stop(nil)
+		if len(g.shares) == 0 {
+			return fmt.Errorf("%w: %s", ErrRefused, why)
+		}
 		var first error
 		for _, s := range g.shares {
 			if err := s.b.abandon(s.l, why); first == nil {
@@ -236,15 +258,18 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 				return out, nil
 			}
 		case why := <-waits:
-			if onWait != nil {
+			if onWait != nil && !g.stopped() {
+				// A job already behind us on an idle card needs a turn
+				// when we leave, even if the write outlasts its wait.
+				disarm := context.AfterFunc(waiting, g.schedule)
 				onWait(why)
+				disarm()
 			}
-		case <-ctx.Done():
-			return nil, giveUp(ctx.Err().Error())
-		case why := <-locked:
-			return nil, giveUp(why)
-		case <-timeout:
-			return nil, giveUp(fmt.Sprintf("gave up after %s", wait))
+		case <-g.done:
+			if err := ctx.Err(); err != nil {
+				return nil, giveUp(err.Error())
+			}
+			return nil, giveUp(context.Cause(waiting).Error())
 		}
 	}
 }

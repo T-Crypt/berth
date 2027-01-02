@@ -5,10 +5,13 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/eventlog"
@@ -297,4 +300,151 @@ func TestSeveralCardsRecheckWaitersAtGrant(t *testing.T) {
 	}
 	tickAll(bs)
 	must(t, nightly.ch)
+}
+
+// Refusing any one share ends the request on every card. The other card
+// must not start draining a holder for a gang that can no longer run.
+func TestNoDrainForWithdrawnGang(t *testing.T) {
+	for _, when := range []string{"drop while joining", "cancel while waiting"} {
+		t.Run(when, func(t *testing.T) {
+			bs := node(t, "gpu0", "gpu1")
+			game := must(t, acquire(bs[0], Request{Engine: "game", Priority: Hold, Pinned: true}))
+			defer game.Release()
+			chat := must(t, acquire(bs[1], Request{Engine: "chat", Priority: Batch}))
+			defer chat.Release()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var onWait func(string)
+			want := dropReason
+			if when == "drop while joining" {
+				shareQueued = func(engine, card string) {
+					if card == "gpu0" {
+						if _, err := bs[0].Queue(waiterID(t, bs[0], engine), QueueDrop, ""); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				t.Cleanup(func() { shareQueued = nil })
+			} else {
+				want = context.Canceled.Error()
+				bs[1].Cordon(true)
+				onWait = func(string) {
+					cancel()
+					bs[1].Cordon(false)
+				}
+			}
+			ls, err := AcquireAll(ctx, bs, nil, Request{Engine: "pair", Priority: Foreground, Wait: time.Second}, onWait)
+			if len(ls) != 0 || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("pair: leases %v, err %v, want %s", ls, err, want)
+			}
+			select {
+			case why := <-chat.Drains():
+				t.Fatalf("chat was asked to drain after withdrawal: %s", why)
+			default:
+			}
+			for _, b := range bs {
+				if q := queueOrder(b); len(q) != 0 {
+					t.Fatalf("%s kept %v", b.cfg.Card, q)
+				}
+			}
+		})
+	}
+}
+
+// A client may still be reading its wait when it cancels. A training
+// waiting on gpu0 must then leave the two idle cards free for another gang.
+func TestCanceledTrainingLeavesIdleCardsFree(t *testing.T) {
+	bs := node(t, "gpu0", "gpu1", "gpu2")
+	game := must(t, acquire(bs[0], Request{Engine: "game", Priority: Hold, Pinned: true}))
+	defer game.Release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tried := false
+	_, err := AcquireAll(ctx, bs, nil, Request{Engine: "train", Training: true, Wait: 2 * time.Second}, func(string) {
+		if tried {
+			return
+		}
+		tried = true
+		next := Request{Engine: "chat", Priority: Batch, Wait: time.Second}
+		if _, err := AcquireAll(t.Context(), bs[1:], nil, next, nil); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "locked for training") {
+			t.Fatalf("before cancellation: %v", err)
+		}
+		cancel()
+		ls, err := AcquireAll(t.Context(), bs[1:], nil, next, nil)
+		if err != nil || len(ls) != 2 {
+			t.Fatalf("after cancellation: leases %v, err %v", ls, err)
+		}
+		for _, l := range ls {
+			l.Release()
+		}
+	})
+	if !tried || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Fatalf("training: %v", err)
+	}
+}
+
+// A slow wait notification must not give an expired request a chance
+// to drain a holder when the other card starts taking work again.
+func TestGangTimeoutDuringWaitNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bs := node(t, "gpu0", "gpu1")
+		game := must(t, acquire(bs[0], Request{Engine: "game", Priority: Hold, Pinned: true}))
+		defer game.Release()
+		serving := must(t, acquire(bs[1], Request{Engine: "serving", Priority: Batch}))
+		defer serving.Release()
+		bs[1].Cordon(true)
+		req := Request{Engine: "pair", Priority: Foreground, Wait: time.Second}
+		notified := false
+		_, err := AcquireAll(t.Context(), bs, nil, req, func(string) {
+			if notified {
+				return
+			}
+			notified = true
+			time.Sleep(2 * req.Wait)
+			synctest.Wait()
+			bs[1].Cordon(false)
+			select {
+			case d := <-serving.Drains():
+				t.Errorf("expired pair drained serving: %s", d)
+			default:
+			}
+		})
+		if !notified || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "gave up after 1s") {
+			t.Fatalf("timeout: %v", err)
+		}
+	})
+}
+
+func TestGangTimeoutLetsAQueuedJobStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bs := node(t, "gpu0", "gpu1")
+		game := must(t, acquire(bs[0], Request{Engine: "game", Priority: Hold, Pinned: true}))
+		defer game.Release()
+
+		req := Request{Engine: "pair", Priority: Foreground, Wait: time.Second}
+		queued := false
+		_, err := AcquireAll(t.Context(), bs, nil, req, func(string) {
+			if queued {
+				return
+			}
+			// The next job joins before the pair expires. Its free
+			// card gets no poll while the wait notification is blocked.
+			next := acquire(bs[1], Request{Engine: "next", Priority: Batch, Wait: 2 * req.Wait})
+			synctest.Wait()
+			q := bs[1].Status().Waiting
+			if len(q) != 2 || q[0].Engine != "pair" || q[1].Engine != "next" {
+				t.Fatalf("queue before the timeout: %v", q)
+			}
+			queued = true
+			r := <-next
+			if r.err != nil {
+				t.Errorf("next job timed out on a free card: %v", r.err)
+				return
+			}
+			r.l.Release()
+		})
+		if !queued || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "gave up after 1s") {
+			t.Fatalf("pair: %v", err)
+		}
+	})
 }
