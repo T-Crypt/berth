@@ -97,6 +97,11 @@ For each request the gateway:
    SIGTERM, then SIGKILL), and the gateway waits until the new engine answers `/v1/models`;
 4. proxies the request and streams tokens as the engine sends them.
 
+On llama-swap, the gateway checks a prompt against the requested model's own
+context window. If the model has not reported a window yet, the gateway lets
+the request through. A different model on the same router can have a smaller
+or larger window.
+
 Requests that arrive during a start wait on that one start. A model no engine serves gets a 404, and a
 start the broker refuses comes back as a 503 with the broker's reason. A start waits for the card no longer
 than `--ready` (10 minutes); if the holder has not left by then, the request fails and the start is

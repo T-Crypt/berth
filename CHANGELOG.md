@@ -8,6 +8,7 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
 - The gateway test for queue position no longer races the lease timeout.
 
 ## [v0.8.1] - 2026-12-27
