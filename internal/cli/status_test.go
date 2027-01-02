@@ -421,6 +421,32 @@ func TestStatusNamesTheCardWithSeveral(t *testing.T) {
 	}
 }
 
+// A card waiting for its first probe is still governed. Work on the
+// other card keeps its label in each of the human views.
+func TestStatusKeepsCardLabelsBeforeTheFirstReading(t *testing.T) {
+	isolate(t)
+	st := proto.Status{
+		API:       proto.APIVersion,
+		CardOrder: []string{"gpu0", "gpu1"},
+		GPUs:      []proto.GPU{{Index: 1, Card: "gpu1", Scheduled: true}},
+		Leases:    []proto.Lease{{ID: "maya-3", Card: "gpu1", Engine: "maya", State: "active"}},
+		Waiting:   []proto.Lease{{ID: "voice-4", Card: "gpu1", Engine: "voice", Priority: "foreground", Position: 1}},
+		Claims:    []proto.Claim{{Name: "blender", Action: "track", Active: true, Cards: []string{"gpu1"}}},
+	}
+	sock := fakeBerthd(t, st, []proto.Event{{Kind: proto.EvGranted, Card: "gpu1", Engine: "maya"}})
+	for _, tc := range []struct{ cmd, want string }{
+		{"status", "maya-3 gpu1 maya"},
+		{"queue", "voice-4 voice foreground gpu1"},
+		{"claims", "blender track ACTIVE - gpu1"},
+		{"events", "lease.granted gpu1 maya"},
+	} {
+		code, out, errOut := runCLI(t, tc.cmd, "--socket", sock)
+		if code != ExitOK || !strings.Contains(strings.Join(strings.Fields(out), " "), tc.want) {
+			t.Errorf("%s: want %q, got exit %d, stderr %q, output\n%s", tc.cmd, tc.want, code, errOut, out)
+		}
+	}
+}
+
 // The claims table labels the memory column HOLDS like the lease table, and
 // adds a CARD column of the cards a claim sits on only with several cards.
 func TestClaimsTablesSayHoldsAndNameCards(t *testing.T) {

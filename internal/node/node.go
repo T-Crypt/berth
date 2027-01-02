@@ -133,7 +133,7 @@ func View(st *proto.Status, key string) *proto.Status {
 			v.Claims[i].Active, v.Claims[i].Lease = false, ""
 		}
 	}
-	count := scheduled(st.GPUs)
+	count := max(scheduled(st.GPUs), len(st.CardOrder))
 	v.Passthrough = inVM(v.GPUs)
 	// Older daemons report passthrough only on the status. With one
 	// scheduled card we know which card it belongs to.
@@ -145,6 +145,7 @@ func View(st *proto.Status, key string) *proto.Status {
 	// every card keeps the status's own, which a berthd older than per-card
 	// errors fills in alone.
 	if len(v.GPUs) < count {
+		v.CardOrder = nil // every card in the view has a reading
 		var errs []string
 		for _, g := range v.GPUs {
 			if g.ProbeErr != "" {
@@ -197,7 +198,10 @@ func CardsOf(st *proto.Status, key string) []string {
 		return nil
 	}
 	if key == "" {
-		return []string{cards[0].Card}
+		if len(st.CardOrder) == 0 {
+			return []string{cards[0].Card}
+		}
+		key = st.CardOrder[0]
 	}
 	var out []string
 	for _, k := range strings.Split(key, ",") {
@@ -502,6 +506,13 @@ func (n *Node) Status() proto.Status {
 		st.ParkOff = st.ParkOff || cs.ParkOff
 		if cs.ProbeErr != "" {
 			probeErrs = append(probeErrs, n.cards[i+1].Name+": "+cs.ProbeErr)
+		}
+	}
+	// A card can fail its first poll while the others serve. Keep
+	// the node's order without inventing a measurement for that card.
+	if scheduled(st.GPUs) < len(n.cards) {
+		for _, c := range n.cards {
+			st.CardOrder = append(st.CardOrder, c.Name)
 		}
 	}
 	st.Passthrough = inVM(st.GPUs)

@@ -28,8 +28,10 @@
   an engine that did not answer, a lease the broker refused) and 2 (berth could not do its job:
   unknown flag, missing file, berthd unreachable). `berth run` passes the engine's own status
   through and exits 75 when no berth was granted. Every read-only command changes nothing. When berthd
-  governs more than one card, `berth status` adds a CARD column and `berth events` names the card on each
-  line. `--format json` carries the card on every event.
+  governs more than one card, `berth status`, `berth queue` and `berth claims` add a CARD column.
+  `berth events` names the card on each event that has one. These labels stay in place while a card
+  waits for its first reading. During that time, the status field `card_order` lists the governed
+  cards, default first. `--format json` carries the card on every event that has one.
 - **`berth doctor`** checks a setup and prints one line per check: `config`, `daemon`, `leases`, `driver`,
   `permissions`, `systemd`, `cgroups`, `gateway`, `harbor`, and one `engine[N]` for each `[[engine]]`. Each check
   runs whatever the others found, so a stopped berthd does not hide a missing driver.

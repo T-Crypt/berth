@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/T-Crypt/berth/internal/node"
@@ -46,7 +47,7 @@ type boardCard struct {
 
 type boardEngine struct {
 	guiRow
-	Stoppable bool         `json:"stoppable"` // holds the card under an active lease that is not pinned
+	Stoppable bool         `json:"stoppable"` // an active lease, with no pinned lease matching this name
 	Models    []boardModel `json:"models"`
 }
 
@@ -125,6 +126,11 @@ func boardOf(host string, status *proto.Status, rows []guiRow, listed map[string
 	loaded := map[string]map[string]bool{}
 	starting := map[string]map[string]bool{}
 	if status != nil {
+		// The node summarizes failures across cards. Only fall back to
+		// that summary if the daemon didn't say which card failed.
+		nodeError := status.ProbeErr != "" && !slices.ContainsFunc(status.GPUs, func(g proto.GPU) bool {
+			return g.Scheduled && g.ProbeErr != ""
+		})
 		for _, gp := range status.GPUs {
 			if !gp.Scheduled {
 				continue
@@ -139,14 +145,15 @@ func boardOf(host string, status *proto.Status, rows []guiRow, listed map[string
 				if c.State == "free" {
 					c.State = "held"
 				}
-				if l.State != "active" {
+				// A parked lease has already yielded. It can stay beside the next holder.
+				if l.State != "active" && l.State != "parked" {
 					c.State = "draining"
 				}
 			}
 			switch {
 			case gp.Passthrough != nil || status.Passthrough != nil:
 				c.State = "passthrough"
-			case status.ProbeErr != "":
+			case gp.ProbeErr != "" || nodeError:
 				c.State = "probe-failed"
 			}
 			n.Cards = append(n.Cards, c)
@@ -171,7 +178,15 @@ func boardOf(host string, status *proto.Status, rows []guiRow, listed map[string
 		be := boardEngine{guiRow: row, Models: []boardModel{}}
 		if status != nil {
 			for _, l := range status.Leases {
-				if (l.Engine == row.Name || l.Group == row.Name) && !l.Pinned && l.State == "active" {
+				if l.Engine != row.Name && l.Group != row.Name {
+					continue
+				}
+				// apiStop refuses the whole group if any member is pinned.
+				if l.Pinned {
+					be.Stoppable = false
+					break
+				}
+				if l.State == "active" {
 					be.Stoppable = true
 				}
 			}

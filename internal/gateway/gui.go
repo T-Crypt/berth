@@ -203,17 +203,7 @@ func (g *Gateway) guiRows(ctx context.Context, status *proto.Status) []guiRow {
 			row.State = "up"
 			row.Message = e.Name + " is ready"
 		} else {
-			g.mu.Lock()
-			wk := g.wakes[e.Name]
-			var last string
-			if s, ok := g.running[e.Name]; ok {
-				last = lastLine(s.stderr.String())
-			}
-			g.mu.Unlock()
-			st := cardView(e.Name, node.View(status, e.GPU), wk)
-			if st.State != "failed" {
-				st.Detail = last
-			}
+			st := g.startView(e, status)
 			row.State = st.State
 			row.Message = st.Message
 			row.Detail = st.Detail
@@ -270,21 +260,33 @@ func (g *Gateway) guiState(w http.ResponseWriter, r *http.Request) {
 	if g.probe(r.Context(), e) {
 		st = guiStatus{State: "up", URL: e.GUI, Message: e.Name + " is ready"}
 	} else {
-		g.mu.Lock()
-		wk := g.wakes[e.Name]
-		var last string
-		if s, ok := g.running[e.Name]; ok {
-			last = lastLine(s.stderr.String())
-		}
-		g.mu.Unlock()
-		st = cardView(e.Name, node.View(g.nodeStatus(), e.GPU), wk)
-		if st.State != "failed" {
-			st.Detail = last
-		}
+		st = g.startView(e, g.nodeStatus())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(st)
+}
+
+// startView reports starts from model requests as well as from the
+// switchboard. Once granted, a start keeps loading even if the last
+// client leaves. Keep a failed switch visible when nobody is retrying.
+func (g *Gateway) startView(e *config.Engine, status *proto.Status) guiStatus {
+	g.mu.Lock()
+	wk := g.wakes[e.Name]
+	var last string
+	if s := g.running[e.Name]; s != nil {
+		last = lastLine(s.stderr.String())
+		loading := !s.grantAt.IsZero() && (wk == nil || wk.err == nil)
+		if !s.answered && !s.withdrawn && (s.waiters > 0 || loading) {
+			wk = &wake{starting: true}
+		}
+	}
+	g.mu.Unlock()
+	st := cardView(e.Name, node.View(status, e.GPU), wk)
+	if st.State != "failed" {
+		st.Detail = last
+	}
+	return st
 }
 
 // cardView is the page's state for a stopped engine: whether a start is under

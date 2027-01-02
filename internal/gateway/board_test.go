@@ -34,6 +34,27 @@ func readBoard(t *testing.T, url string) boardNode {
 	return n
 }
 
+// Parking gives the card back. Once a lease is parked it can stay
+// beside an active lease for hours without either one draining.
+func TestBoardAfterParking(t *testing.T) {
+	st := &proto.Status{GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}}}
+	for _, tc := range []struct{ warm, other, want string }{
+		{"parking", "", "draining"},
+		{"parked", "", "held"},
+		{"parked", "active", "held"},
+		{"parked", "draining", "draining"},
+	} {
+		st.Leases = []proto.Lease{{Engine: "warm", Card: "gpu0", State: tc.warm}}
+		if tc.other != "" {
+			st.Leases = append(st.Leases, proto.Lease{Engine: "chat", Card: "gpu0", State: tc.other})
+		}
+		card := boardOf("box", st, nil, nil, nil, nil).Cards[0]
+		if card.State != tc.want || card.Holders[0].State != tc.warm {
+			t.Errorf("warm %s, chat %q: card = %s, want %s, holders = %v", tc.warm, tc.other, card.State, tc.want, card.Holders)
+		}
+	}
+}
+
 // The board is one node: its card with who holds it, and every engine with
 // its state, what it can do, and its models.
 func TestBoard(t *testing.T) {
@@ -83,6 +104,21 @@ func TestBoard(t *testing.T) {
 		e := n.Engines[i]
 		if e.Name != w.name || e.State != w.state || e.Launch != w.launch || e.Stoppable != w.stop || !reflect.DeepEqual(e.Models, w.models) {
 			t.Errorf("engine %d = %+v, want %+v", i, e, w)
+		}
+	}
+}
+
+// A stop by group names both cards. One pinned member makes the group
+// unavailable for that action, whichever card the node reports first.
+func TestBoardStopForAPartlyPinnedGroup(t *testing.T) {
+	regular := proto.Lease{Card: "gpu0", Group: "garden", Engine: "oak", State: "active"}
+	pinned := proto.Lease{Card: "gpu1", Group: "garden", Engine: "lime", State: "active", Pinned: true}
+	rows := []guiRow{{Name: "garden"}, {Name: "oak"}}
+	for _, ls := range [][]proto.Lease{{regular, pinned}, {pinned, regular}} {
+		n := boardOf("box", &proto.Status{Leases: ls}, rows, nil, nil, nil)
+		if n.Engines[0].Stoppable || !n.Engines[1].Stoppable {
+			t.Errorf("with %s first, stoppable = group %t, oak %t, want false, true",
+				ls[0].Card, n.Engines[0].Stoppable, n.Engines[1].Stoppable)
 		}
 	}
 }
@@ -141,4 +177,30 @@ func TestBoardOf(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One lost reading contributes to the node's summary, but the other
+// card still has a working probe and a model on it.
+func TestBoardKeepsProbeErrorsOnTheirCard(t *testing.T) {
+	st := &proto.Status{
+		GPUs: []proto.GPU{
+			{Card: "gpu0", Scheduled: true},
+			{Card: "gpu1", Scheduled: true, ProbeErr: "no reading"},
+		},
+		Leases:   []proto.Lease{{Card: "gpu0", Engine: "chat", State: "active"}},
+		ProbeErr: "gpu1: no reading",
+	}
+	check := func(first, second string) {
+		t.Helper()
+		cards := boardOf("box", st, nil, nil, nil, nil).Cards
+		if len(cards) != 2 || cards[0].State != first || cards[1].State != second {
+			t.Errorf("board cards = %+v, want %s and %s", cards, first, second)
+		}
+	}
+	check("held", "probe-failed")
+	// Older daemons report a node error without identifying the card.
+	st.GPUs[1].ProbeErr = ""
+	check("probe-failed", "probe-failed")
+	st.ProbeErr = ""
+	check("held", "free")
 }

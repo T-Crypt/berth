@@ -426,6 +426,9 @@ type Status struct {
 	Priority    *PriorityStatus   `json:"priority,omitempty"`
 	Claims      []Claim           `json:"claims,omitempty"`
 	Footprints  []EngineFootprint `json:"footprints,omitempty"`
+	// CardOrder lists the governed cards, default first, when some
+	// have no reading yet and so have no scheduled GPU entry.
+	CardOrder []string `json:"card_order,omitempty"`
 	// Schedules are the engines held to hours, by engine name: each
 	// configured window, and a lease's own (berth run --window) in place of
 	// its engine's, whether or not anything runs now.
