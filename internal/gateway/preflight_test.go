@@ -159,3 +159,25 @@ func TestPreflightUsesLlamaSwapUpstream(t *testing.T) {
 		t.Error("preflight did not call the llama-swap upstream tokenize")
 	}
 }
+
+// The engine window on llama-swap is the largest window among ready
+// children. It says nothing about another model on the same router.
+func TestPreflightIgnoresOtherSwapModels(t *testing.T) {
+	var hit atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit.Store(true)
+		fmt.Fprint(w, `{"tokens":[1,2,3,4,5]}`)
+	}))
+	defer srv.Close()
+	g := &Gateway{Engines: []config.Engine{{Name: "swap", Type: "llama-swap", URL: srv.URL}}}
+	e := proto.Engine{Name: "swap", Type: "llama-swap", URL: srv.URL, Up: true, Window: 4,
+		Models: []proto.Model{{Name: "other", State: "ready", Window: 4}}}
+	for _, models := range [][]proto.Model{e.Models, append(e.Models, proto.Model{Name: "m", State: "starting"})} {
+		e.Models = models
+		hit.Store(false)
+		rec, ok := preflightRun(g, chatBody(10), []proto.Engine{e}, srv.URL)
+		if !ok || hit.Load() {
+			t.Errorf("used another child's window (models=%d): tokenize=%t %s", len(models), hit.Load(), rec.Body.String())
+		}
+	}
+}

@@ -251,3 +251,27 @@ func TestAgedHeadWaiterDoesNotBlockASizedWaiter(t *testing.T) {
 		t.Fatalf("batch waiter reason = %q, want the foreground holder named", why)
 	}
 }
+
+// A sized request that fits behind a blocked aged waiter can take its
+// share here and the rest on another card.
+func TestAgedHeadWaiterDoesNotBlockSeveralCards(t *testing.T) {
+	bs := node(t, "gpu0", "gpu1")
+	clk := newMinClock(turnBase)
+	for _, b := range bs {
+		b.nowFn = clk.now
+	}
+	game := must(t, acquire(bs[0], Request{Engine: "game", Priority: Foreground, Needs: 12 * GiB}))
+	batch := acquireW(bs[0], Request{Engine: "pocket", Priority: Batch})
+	firstReason(t, batch)
+	clk.set(turnBase.Add(11 * time.Minute))
+	tickAll(bs)
+
+	ls, err := AcquireAll(t.Context(), bs, nil, Request{Engine: "chat", Priority: Interactive, Needs: 4 * GiB, Wait: 2 * time.Second}, nil)
+	if err != nil {
+		t.Fatalf("sized lease beside game: %v", err)
+	}
+	releasePair(t, ls)
+	game.Release()
+	tickAll(bs)
+	must(t, batch.ch)
+}
