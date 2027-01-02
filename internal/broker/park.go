@@ -129,14 +129,14 @@ func (b *Broker) parkTotals() park.Totals {
 	return t
 }
 
-// parkedRAM is the RAM all parked engines hold: the sum of ramOf. b.mu
-// must be held.
+// parkedRAM includes a queued wake: the weights stay in RAM until the
+// runner gets the grant. b.mu must be held.
 func (b *Broker) parkedRAM() uint64 {
 	var n uint64
 	for _, l := range b.leases {
 		// An eviction can still be refused. Its parked copy counts
 		// against the machine's cap until the runner releases it.
-		if l.state == parked || (l.state == draining && l.drainFromPark) {
+		if l.state == parked || l.awaitingGrant() || (l.state == draining && l.drainFromPark) {
 			n += b.ramOf(l)
 		}
 	}
@@ -151,7 +151,7 @@ func (b *Broker) parkedRAM() uint64 {
 // counts page cache as available and reclaims it itself. Called with b.mu
 // held, from Tick.
 func (b *Broker) measureRAM(l *lease) {
-	if (l.state != active && l.state != parking && l.state != parked) || l.scope == "" {
+	if (l.state != active && l.state != parking && l.state != parked && !l.awaitingGrant()) || l.scope == "" {
 		return
 	}
 	m, ok := b.cfg.ScopeMem(l.scope)

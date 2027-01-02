@@ -534,6 +534,9 @@ type GPU struct {
 	Free      uint64  `json:"free"`
 	Baseline  uint64  `json:"baseline"`
 	Age       float64 `json:"age_seconds"`
+	// WholeCardWait means unleased work leaves too little free memory for
+	// a whole-card start even if all leases give their measured memory back.
+	WholeCardWait bool `json:"whole_card_wait,omitempty"`
 	// UnobservedPIDs are same-user processes whose DRM fdinfo is inaccessible.
 	// Their unknown allocation remains in Baseline; absence is not a release.
 	UnobservedPIDs []int `json:"unobserved_pids,omitempty"`

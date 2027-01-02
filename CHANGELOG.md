@@ -17,6 +17,9 @@ has a matching GitHub release whose body comes from its section below.
 - Removing a ComfyUI history entry no longer ends an idle session when the next visible job finished before the run started.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
+- The RAM cap includes parks in progress and engines waiting for a wake grant. Berth keeps
+  evicting old copies if expired ones leave too little free RAM. A parked engine no longer
+  lets a whole-card start skip the free memory check.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)

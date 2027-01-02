@@ -142,6 +142,22 @@ func TestEvict(t *testing.T) {
 			want:     []string{"stale"},
 		},
 		{
+			name:   "an expired copy leaves the floor short",
+			parked: []Parked{m("new", 4*g, time.Minute), m("stale", g, 31*time.Minute), m("old", 4*g, 5*time.Minute)},
+			b:      Budget{Available: 5 * g, Floor: 10 * g},
+			want:   []string{"stale", "old"},
+		},
+		{
+			name: "a shorter ttl can expire a copy in the middle",
+			parked: []Parked{
+				m("new", 3*g, time.Minute),
+				{Name: "stale", Bytes: g, Since: now.Add(-6 * time.Minute), TTL: 5 * time.Minute},
+				m("old", g, 10*time.Minute),
+			},
+			b:    Budget{Available: 5 * g, Floor: 10 * g},
+			want: []string{"stale", "old", "new"},
+		},
+		{
 			name:     "pressure over the threshold stops one, the least recently parked",
 			parked:   []Parked{m("new", g, time.Minute), m("old", g, 2*time.Minute)},
 			b:        Budget{Available: 10 * g, Floor: 4 * g},
@@ -205,5 +221,27 @@ func TestLedgerBooksOtherCardsRAMToCome(t *testing.T) {
 	}
 	if got := l.Others("gpu0"); got != (Totals{Parking: 18 << 30, ToCome: 4 << 30}) {
 		t.Fatalf("gpu1's admitted totals = %+v, want its parking and its own RAM to come", got)
+	}
+}
+
+// A park already admitted can still be copying its weights when the
+// next one asks. The cap applies even with plenty of available RAM.
+func TestLedgerCountsParksInFlightAgainstCap(t *testing.T) {
+	b := Budget{Available: 32 * gib, Max: 10 * gib}
+	check := func(where string, l *Ledger, mine Totals) {
+		t.Helper()
+		ok, why := l.Admit("gpu1", mine, b, 5*gib)
+		if want := "park refused: 11.0 GiB parked would pass the 10.0 GiB cap"; ok || why != want {
+			t.Errorf("%s: %v, %q, want false, %q", where, ok, why, want)
+		}
+	}
+	check("one card", nil, Totals{Parking: 6 * gib})
+	l := &Ledger{}
+	if ok, why := l.Admit("gpu0", Totals{}, b, 6*gib); !ok {
+		t.Fatal(why)
+	}
+	check("another card", l, Totals{})
+	if ok, why := l.Admit("gpu1", Totals{}, b, 4*gib); !ok {
+		t.Fatalf("exactly at the cap: %s", why)
 	}
 }

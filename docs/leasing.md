@@ -42,8 +42,8 @@
   because nothing is measured yet. The grant in `berth events` says which size it used. A run that grows past its
   size still counts at what the driver measures, so a waiter never gets memory the engine holds.
   A whole-card request on a card that unleased work has filled waits until the driver shows at
-  least 512 MiB free, and the wait reason names the squatters. It is the same rule as a sized
-  request.
+  least 512 MiB free, or the reserve if larger. This also applies beside a parked engine.
+  The wait reason names the squatters.
 - **Several cards.** One berthd governs every card by default. A foreground request on one card never drains a
   holder on another. `berth run --gpu gpu1` puts a lease on one card, and `--gpu gpu0,gpu1` holds one lease on
   both (see [Choose and name cards](#choose-and-name-cards) and [Training runs](#training-runs)). A running game

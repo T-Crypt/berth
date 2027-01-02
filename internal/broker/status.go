@@ -70,6 +70,9 @@ func (b *Broker) Status() proto.Status {
 			g.Scheduled, g.Baseline, g.Cordoned = true, b.snap.Baseline(), b.cordoned
 			g.UnobservedPIDs = append([]int(nil), b.snap.Unobserved...)
 			g.GTTBaseline = b.snap.GTTBaseline()
+			// Only flag a shortage that draining the card cannot fix.
+			g.WholeCardWait = len(b.squatters) > 0 &&
+				sat(b.wholeCardFloor(), b.snap.Free) > b.leaseBytes() && b.squatBytes() > 0
 		}
 		st.GPUs = append(st.GPUs, g)
 	}
