@@ -545,11 +545,16 @@ type GPU struct {
 	GTTBaseline uint64 `json:"gtt_baseline,omitempty"`
 	// ProbeErr is this card's last probe failure, "" while it reads.
 	ProbeErr string `json:"probe_error,omitempty"`
+	// ObservationWait is why the broker needs a new reading before it
+	// grants another lease. A probe error alone need not stop grants.
+	ObservationWait string `json:"observation_wait,omitempty"`
 	// Passthrough is this card's VM state while it does not serve; nil
 	// when the card is normal.
 	Passthrough *Passthrough `json:"passthrough,omitempty"`
 	// Cordoned: berth cordon stopped new grants on this card, holds aside.
 	Cordoned bool `json:"cordoned,omitempty"`
+	// Downtime is whether a down booking is active at the time of this status.
+	Downtime bool `json:"downtime,omitempty"`
 
 	// Telemetry as the driver reports it; -1 = not reported.
 	Util       float64 `json:"util_pct"`

@@ -68,8 +68,10 @@ func (b *Broker) Status() proto.Status {
 			ClockSM: d.ClockSM, ClockMem: d.ClockMem, PCIeGen: d.PCIeGen, PCIeWidth: d.PCIeWidth}
 		if d.Index == b.snap.Index {
 			g.Scheduled, g.Baseline, g.Cordoned = true, b.snap.Baseline(), b.cordoned
+			_, g.Downtime = proto.BookingAt(b.bookings, proto.BookDown, "", now)
 			g.UnobservedPIDs = append([]int(nil), b.snap.Unobserved...)
 			g.GTTBaseline = b.snap.GTTBaseline()
+			g.ObservationWait = b.observationWait(now)
 		}
 		st.GPUs = append(st.GPUs, g)
 	}

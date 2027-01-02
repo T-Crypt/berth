@@ -236,3 +236,31 @@ func TestProbeSampledIdentityDoesNotInheritReusedPID(t *testing.T) {
 		t.Fatalf("reused PID inherited old observation: %+v", st.Leases)
 	}
 }
+
+// Status must describe the grant decision even between two successful
+// reads. Keep a failed read with a lease-table fallback distinct.
+func TestStatusReportsObservationWait(t *testing.T) {
+	b, c := guardedSetup(t)
+	now := c.snap.At
+	b.nowFn = func() time.Time { return now }
+	check := func(want string, failed bool) {
+		t.Helper()
+		st := b.Status()
+		if len(st.GPUs) != 1 || st.GPUs[0].ObservationWait != want || (st.ProbeErr != "") != failed {
+			t.Fatalf("want %q, failed %t, got %+v, error %q", want, failed, st.GPUs, st.ProbeErr)
+		}
+	}
+	now = now.Add(c.snap.MaxAge)
+	check("", false)
+	now = now.Add(time.Nanosecond)
+	check("waiting for a fresh GPU observation", false)
+	c.err = fmt.Errorf("read timed out")
+	b.Tick(t.Context())
+	check("waiting for a successful GPU observation", true)
+	c.err, c.snap.At, c.snap.Guarded = nil, now, false
+	b.Tick(t.Context())
+	check("", false)
+	c.err = fmt.Errorf("read timed out")
+	b.Tick(t.Context())
+	check("", true)
+}
