@@ -40,8 +40,11 @@ func (b *Broker) Stop(engine string) ([]string, error) {
 		if l.state != draining {
 			// A parked or parking engine is stopped too: its run hears the
 			// drain once its park call ends and stops the engine.
-			l.state = draining
+			l.beginDrain()
 		}
+		// The runner may already have the scheduler's reason. Remember
+		// the stop on the lease in case it asks to park at the boundary.
+		l.stopRequested = true
 		ids = append(ids, l.id)
 		b.askDrain(l, stopReason)
 	}
