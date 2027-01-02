@@ -315,3 +315,97 @@ func TestStartRecordsOneSampleFromGrantToAnswer(t *testing.T) {
 		t.Fatalf("estimate after the second call = %+v, want the one sample", es)
 	}
 }
+
+// An engine can finish loading after its last waiter timed out. A later
+// chat proves the start worked, but says nothing about when it was ready.
+func TestLaterChatConfirmsTheStart(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		status         int
+		replaced, want bool
+	}{
+		{"answered", http.StatusOK, false, true},
+		{"unavailable", http.StatusServiceUnavailable, false, false},
+		{"another start", http.StatusOK, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &started{pos: &position{}, grantAt: time.Now().Add(-time.Minute)}
+			g := &Gateway{Key: testKey, Log: discard(), Socket: filepath.Join(t.TempDir(), "absent.sock"),
+				running: map[string]*started{"garden": s}, failed: map[string]*failure{"garden": {n: 1}}}
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/models" {
+					_, _ = io.WriteString(w, `{"data":[{"id":"orchard"}]}`)
+					return
+				}
+				if tc.replaced {
+					g.mu.Lock()
+					g.running["garden"] = &started{pos: &position{}, grantAt: time.Now()}
+					g.mu.Unlock()
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer engine.Close()
+			g.Engines = []config.Engine{{Name: "garden", Type: "llamacpp", URL: engine.URL, Serves: []string{"orchard"}}}
+			gw := httptest.NewServer(g.Handler())
+			defer gw.Close()
+			resp := call(t, "POST", gw.URL+"/v1/chat/completions", `{"model":"orchard"}`)
+			resp.Body.Close()
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if resp.StatusCode != tc.status || s.answered != tc.want || g.running["garden"].answered != tc.want || (g.failed["garden"] == nil) != tc.want {
+				t.Fatalf("status %d, answered=%t, current=%t, cleared=%t", resp.StatusCode, s.answered, g.running["garden"].answered, g.failed["garden"] == nil)
+			}
+			if s.recorded || g.costBook().Estimate("garden", swapcost.Cold).Samples != 0 {
+				t.Fatal("time between chats counted as load time")
+			}
+		})
+	}
+}
+
+// One chat can reach a model that stops before another waiter's next
+// readiness check. The second request still needs a reason to retry.
+func TestAnsweredEngineStopsDuringAnotherWait(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer engine.Close()
+	s := &started{exited: make(chan struct{}), answered: true}
+	g := &Gateway{Socket: filepath.Join(t.TempDir(), "absent.sock"), running: map[string]*started{"garden": s}}
+	close(s.exited)
+	err := g.ensure(t.Context(), &config.Engine{Name: "garden", URL: engine.URL}, false)
+	if se, ok := err.(*startError); !ok || se == nil || se.code != "not_ready" {
+		t.Fatal("waiter lost the reason to retry after a clean model exit")
+	}
+}
+
+// ComfyUI can serve its history while the client is still waiting to
+// submit a workflow. Only an accepted workflow is the later answer.
+func TestLaterPromptConfirmsTheStart(t *testing.T) {
+	engine := httptest.NewServer(comfyMux())
+	defer engine.Close()
+	s := &started{pos: &position{}, grantAt: time.Now().Add(-time.Minute)}
+	g := &Gateway{Socket: filepath.Join(t.TempDir(), "absent.sock"), Log: discard(),
+		Engines: []config.Engine{{Name: "paint", Type: "comfyui", URL: engine.URL}},
+		running: map[string]*started{"paint": s}}
+	gw := httptest.NewServer(g.ComfyUIHandler())
+	defer gw.Close()
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		accepted           bool
+	}{
+		{"GET", "/queue", "", 200, false},
+		{"GET", "/history/gw-test-1", "", 200, false},
+		{"POST", "/api/prompt", `{"prompt":{}}`, 400, false},
+		{"POST", "/api/prompt", `{"prompt":{"3":{"class_type":"KSampler"}}}`, 200, true},
+	} {
+		r := call(t, tc.method, gw.URL+tc.path, tc.body)
+		r.Body.Close()
+		g.mu.Lock()
+		answered, recorded := s.answered, s.recorded
+		g.mu.Unlock()
+		if r.StatusCode != tc.status || answered != tc.accepted || recorded {
+			t.Fatalf("%s %s returned %d, answered=%t, recorded=%t", tc.method, tc.path, r.StatusCode, answered, recorded)
+		}
+	}
+}
