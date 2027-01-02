@@ -487,3 +487,53 @@ func TestHandoffWaitsForThisGrant(t *testing.T) {
 		})
 	}
 }
+
+// A hand switch can find the queued start on a free card. It still needs
+// to win the juggle on the other card, even if that share is yet to join.
+func TestSwitchReachesEveryShare(t *testing.T) {
+	for _, when := range []string{"queued", "joining"} {
+		t.Run(when, func(t *testing.T) {
+			bs := node(t, "gpu0", "gpu1")
+			bs[1].cfg.JuggleWindow = time.Minute
+			bs[1].cfg.Order = []string{"chat", "images"}
+			holder := must(t, acquire(bs[1], Request{Engine: "chat", Priority: Foreground}))
+			switchToImages := func() {
+				if err := bs[0].Switch("images"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if when == "joining" {
+				t.Cleanup(func() { shareQueued = nil })
+				shareQueued = func(_, card string) {
+					if card == "gpu0" {
+						switchToImages()
+					}
+				}
+			}
+			r := Request{Engine: "render", Group: "images", Priority: Foreground}
+			checked := false
+			ls, err := AcquireAll(t.Context(), bs, nil, r, func(string) {
+				if checked {
+					return
+				}
+				checked = true
+				if when == "queued" {
+					switchToImages()
+				}
+				select {
+				case <-holder.Drains():
+				default:
+					t.Error("switch on gpu0 did not drain chat on gpu1")
+				}
+				holder.Release()
+				tickAll(bs)
+			})
+			if err != nil || !checked || len(ls) != 2 {
+				t.Fatalf("waited %t, got %d shares, %v", checked, len(ls), err)
+			}
+			for _, l := range ls {
+				l.Release()
+			}
+		})
+	}
+}
