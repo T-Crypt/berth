@@ -957,6 +957,29 @@ func TestWholeMachineWaiterEvictsParked(t *testing.T) {
 	must(t, strata).Release()
 }
 
+// An explicit size still has to fit, but it does not turn a
+// whole-machine start into a share of the card.
+func TestSizedWholeMachineEvictsParked(t *testing.T) {
+	b, c, _ := parkSetup(t, parkTree(100, 101), 48*GiB, 0)
+	parked := warmLease(t, b, c, "comfyui", 8*GiB, 100, 101)
+	strata := acquire(b, Request{Engine: "strata", Priority: Foreground, WholeMachine: true, Needs: 8 * GiB})
+	pending(t, strata)
+	drained(t, parked)
+	parked.Release()
+	c.set()
+	b.Tick(t.Context())
+	must(t, strata).Release()
+}
+
+func TestSizedWholeMachineKeepsTheCard(t *testing.T) {
+	b, _, _ := setup(t, procs.Map{})
+	strata := must(t, acquire(b, Request{Engine: "strata", Priority: Foreground, WholeMachine: true, Needs: 8 * GiB}))
+	chat := acquire(b, Request{Engine: "chat", Priority: Batch, Needs: 4 * GiB})
+	pending(t, chat)
+	strata.Release()
+	must(t, chat).Release()
+}
+
 // The engine a whole-machine waiter drains is stopped, not parked: its RAM
 // copy would sit in the RAM the waiter is about to pin.
 func TestWholeMachineWaiterRefusesThePark(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -63,6 +64,8 @@ type Watcher struct {
 	found    []config.Engine      // engines discovery added, after the configured ones
 	lastUp   map[string]time.Time // engine -> last read that answered
 	held     map[string]heldRates // engine -> the rates its counters last measured
+
+	sources map[string]counterSet // engine -> contributors to each rate
 }
 
 // all is the configured engines then the discovered ones. Called with w.mu held.
@@ -116,7 +119,8 @@ func (w *Watcher) Poll(ctx context.Context) {
 	engines := w.all()
 	w.mu.Unlock()
 	for _, e := range engines {
-		cur := w.read(ctx, e)
+		sample := w.read(ctx, e)
+		cur := sample.Engine
 		w.mu.Lock()
 		if w.lastUp == nil {
 			w.lastUp = map[string]time.Time{}
@@ -143,9 +147,33 @@ func (w *Watcher) Poll(ctx context.Context) {
 		default:
 			cur.State = "down" // never confirmed up
 		}
-		rates(&cur, prev)
-		w.hold(&cur, prev)
-		w.attribute(cur, prev)
+		if cur.MetricsReported && prev.MetricsReported {
+			// Start a new interval only for the counters that changed sources.
+			// prev is a copy. Keep the raw totals in the engine snapshots.
+			last := w.sources[e.Name]
+			held := w.held[e.Name]
+			if !maps.Equal(last.decode, sample.sources.decode) {
+				prev.Metrics.OutputTokens = cur.Metrics.OutputTokens
+				held.decode = 0
+			}
+			if !maps.Equal(last.prefill, sample.sources.prefill) {
+				prev.Metrics.PromptTokens = cur.Metrics.PromptTokens
+				held.prefill = 0
+			}
+			rates(&cur, prev)
+			w.hold(&cur, prev, held)
+			w.attribute(cur, prev)
+		} else {
+			delete(w.held, e.Name)
+		}
+		if len(sample.sources.decode) == 0 && len(sample.sources.prefill) == 0 {
+			delete(w.sources, e.Name)
+		} else {
+			if w.sources == nil {
+				w.sources = make(map[string]counterSet)
+			}
+			w.sources[e.Name] = sample.sources
+		}
 		w.state[e.Name] = cur
 		w.mu.Unlock()
 	}
@@ -284,7 +312,7 @@ type heldRates struct {
 // rates gives 0 t/s. While a request is in flight and a counter has not
 // moved, the engine shows the rate that counter last measured. An idle
 // engine still reads 0, and a restart or a down engine forgets the rates.
-func (w *Watcher) hold(cur *proto.Engine, prev proto.Engine) {
+func (w *Watcher) hold(cur *proto.Engine, prev proto.Engine, h heldRates) {
 	if w.held == nil {
 		w.held = map[string]heldRates{}
 	}
@@ -293,7 +321,6 @@ func (w *Watcher) hold(cur *proto.Engine, prev proto.Engine) {
 		delete(w.held, cur.Name)
 		return
 	}
-	h := w.held[cur.Name]
 	busy := m.Processing > 0
 	for _, s := range cur.Slots {
 		busy = busy || s.Processing
@@ -311,7 +338,39 @@ func (w *Watcher) hold(cur *proto.Engine, prev proto.Engine) {
 	w.held[cur.Name] = h
 }
 
-func (w *Watcher) read(ctx context.Context, e config.Engine) proto.Engine {
+// A successful /metrics response may report queue depth without counters.
+// Key each phase by the series present, including explicit zeroes.
+type counterSource struct{ model, proxy, tokens, seconds string }
+type counterSet struct {
+	decode, prefill map[counterSource]int
+}
+
+type counterKeys struct {
+	output, outputTime, prompt, promptTime string
+}
+
+func (s *counterSet) add(model, base string, keys counterKeys) {
+	if keys.output != "" || keys.outputTime != "" {
+		if s.decode == nil {
+			s.decode = make(map[counterSource]int)
+		}
+		s.decode[counterSource{model, base, keys.output, keys.outputTime}]++
+	}
+	if keys.prompt != "" || keys.promptTime != "" {
+		if s.prefill == nil {
+			s.prefill = make(map[counterSource]int)
+		}
+		s.prefill[counterSource{model, base, keys.prompt, keys.promptTime}]++
+	}
+}
+
+type engineRead struct {
+	proto.Engine
+	sources counterSet
+}
+
+func (w *Watcher) read(ctx context.Context, e config.Engine) engineRead {
+	var sources counterSet
 	out := proto.Engine{Name: e.Name, Type: e.Type, URL: e.URL, At: time.Now(), Models: []proto.Model{}}
 	base := strings.TrimRight(e.URL, "/")
 	var keyErr error
@@ -323,7 +382,8 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) proto.Engine {
 	var err error
 	switch e.Type {
 	case "llamacpp", "ninfer":
-		out.Metrics, err = w.metrics(ctx, base+"/metrics", llamacpp)
+		var keys counterKeys
+		out.Metrics, keys, err = w.metrics(ctx, base+"/metrics", llamacpp)
 		// A router rejects unscoped metrics. Confirm its role before
 		// treating the model list as the liveness endpoint instead.
 		var status *httpStatusError
@@ -332,7 +392,7 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) proto.Engine {
 				Role string `json:"role"`
 			}
 			if b, readErr := w.get(ctx, base+"/props"); readErr == nil && json.Unmarshal(b, &props) == nil && props.Role == "router" {
-				err = w.llamaRouter(ctx, base, &out)
+				err = w.llamaRouter(ctx, base, &out, &sources)
 				break
 			}
 		}
@@ -341,6 +401,7 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) proto.Engine {
 		// A build without /props, or that 501s on /slots (KoboldCpp), stays
 		// up with a zero window or no slots; a down engine fetches neither.
 		if err == nil {
+			sources.add("", base, keys)
 			out.MetricsReported = true
 			if b, perr := w.get(ctx, base+"/props"); perr == nil {
 				var p struct {
@@ -362,7 +423,7 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) proto.Engine {
 	case "custom":
 		err = w.custom(ctx, base, e, &out)
 	case "llama-swap":
-		err = w.llamaSwap(ctx, base, &out)
+		err = w.llamaSwap(ctx, base, &out, &sources)
 		if err == nil {
 			// The request log is best effort: an older llama-swap without
 			// /api/metrics/activity still reports models and metrics.
@@ -420,7 +481,7 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) proto.Engine {
 		out.Error = keyErr.Error()
 	}
 	out.Kind = kindOf(e.Type, e.Kind)
-	return out
+	return engineRead{out, sources}
 }
 
 // livenessPath is the endpoint that says whether an engine of this type is
@@ -605,25 +666,34 @@ func (w *Watcher) getKey(ctx context.Context, url, keyEnv string) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
 
-func (w *Watcher) metrics(ctx context.Context, url string, names map[string]string) (proto.EngineMetrics, error) {
+func (w *Watcher) metrics(ctx context.Context, url string, names map[string]string) (proto.EngineMetrics, counterKeys, error) {
 	var m proto.EngineMetrics
 	b, err := w.get(ctx, url)
 	if err != nil {
-		return m, err
+		return m, counterKeys{}, err
 	}
 	vals := ParseProm(string(b))
-	f := func(field string) float64 { return vals[names[field]] }
-	m.PromptTokens, m.OutputTokens = f("prompt_tokens"), f("output_tokens")
-	m.PromptSeconds, m.OutputSeconds = f("prompt_seconds"), f("output_seconds")
-	m.Processing, m.Waiting = f("processing"), f("waiting")
+	counter := func(field string) (float64, string) {
+		name := names[field]
+		if value, ok := vals[name]; ok {
+			return value, name
+		}
+		return 0, ""
+	}
+	var keys counterKeys
+	m.OutputTokens, keys.output = counter("output_tokens")
+	m.OutputSeconds, keys.outputTime = counter("output_seconds")
+	m.PromptTokens, keys.prompt = counter("prompt_tokens")
+	m.PromptSeconds, keys.promptTime = counter("prompt_seconds")
+	m.Processing, m.Waiting = vals[names["processing"]], vals[names["waiting"]]
 	m.DraftTokens, m.DraftAccepted = vals["ninfer:draft_tokens_total"], vals["ninfer:draft_accepted_tokens_total"]
 	m.InFlightReported = inFlight(vals, names)
-	return m, nil
+	return m, keys, nil
 }
 
 // llamaSwap lists the running models and sums each upstream's llama.cpp
 // metrics, so the engine card shows what is actually loaded behind it.
-func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine) error {
+func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine, sources *counterSet) error {
 	b, err := w.get(ctx, base+"/running")
 	if err != nil {
 		return err
@@ -649,7 +719,7 @@ func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine)
 			continue
 		}
 		px := strings.TrimRight(m.Proxy, "/")
-		modelReported := w.llamaChild(ctx, px, "", out, &out.Models[len(out.Models)-1])
+		modelReported := w.llamaChild(ctx, px, "", out, sources, &out.Models[len(out.Models)-1])
 		reported = reported && modelReported
 	}
 	out.Metrics.InFlightReported = reported
@@ -663,7 +733,7 @@ func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine)
 
 // llamaRouter reads only loaded children. autoload=false keeps a poll
 // from loading a model that went away after the list was read.
-func (w *Watcher) llamaRouter(ctx context.Context, base string, out *proto.Engine) error {
+func (w *Watcher) llamaRouter(ctx context.Context, base string, out *proto.Engine, sources *counterSet) error {
 	b, err := w.get(ctx, base+"/v1/models")
 	if err != nil {
 		return err
@@ -688,7 +758,7 @@ func (w *Watcher) llamaRouter(ctx context.Context, base string, out *proto.Engin
 			continue
 		}
 		model := proto.Model{Name: m.ID, State: "loaded"}
-		if !w.llamaChild(ctx, base, "?autoload=false&model="+url.QueryEscape(m.ID), out, &model) {
+		if !w.llamaChild(ctx, base, "?autoload=false&model="+url.QueryEscape(m.ID), out, sources, &model) {
 			reported = false
 		}
 		out.Models = append(out.Models, model)
@@ -700,10 +770,11 @@ func (w *Watcher) llamaRouter(ctx context.Context, base string, out *proto.Engin
 
 // llamaChild reads one model behind llama-swap or llama.cpp's
 // router. It reports whether this child accounts for in-flight requests.
-func (w *Watcher) llamaChild(ctx context.Context, base, query string, out *proto.Engine, model *proto.Model) bool {
-	mm, err := w.metrics(ctx, base+"/metrics"+query, llamacpp)
+func (w *Watcher) llamaChild(ctx context.Context, base, query string, out *proto.Engine, sources *counterSet, model *proto.Model) bool {
+	mm, keys, err := w.metrics(ctx, base+"/metrics"+query, llamacpp)
 	if err == nil {
 		// an upstream without /metrics still counts as loaded
+		sources.add(model.Name, base, keys)
 		out.Metrics = out.Metrics.Add(mm)
 		out.MetricsReported = true
 	}
