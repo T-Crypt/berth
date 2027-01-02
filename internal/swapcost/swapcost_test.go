@@ -171,3 +171,49 @@ func TestBookPersistenceRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// A status read can price the same start many times. Sort a copy of
+// the durations so the oldest measurement is still the next to leave.
+func TestEstimateKeepsSampleOrder(t *testing.T) {
+	b := emptyBook()
+	for i := maxSamples; i > 0; i-- {
+		b.Record(sample("llama", Cold, time.Duration(i)*time.Second))
+	}
+	var got Estimate
+	allocs := testing.AllocsPerRun(100, func() { got = b.Estimate("llama", Cold) })
+	if allocs != 0 {
+		t.Errorf("a full ring costs %.0f allocations per estimate, want zero", allocs)
+	}
+	// The oldest sample is the largest one. A new largest sample
+	// replaces it, leaving the two middle values unchanged.
+	b.Record(sample("llama", Cold, time.Minute))
+	want := time.Duration(maxSamples+1) * time.Second / 2
+	if next := b.Estimate("llama", Cold); !got.Known || got.Samples != maxSamples || got.Took != want || next != got {
+		t.Errorf("median before and after replacing the oldest sample: %+v, %+v", got, next)
+	}
+}
+
+// A loaded book can contain a longer history than Record keeps.
+func TestEstimateUsesAllLoadedSamples(t *testing.T) {
+	b := emptyBook()
+	var history []Sample
+	for i := 0; i <= maxSamples; i++ {
+		history = append(history, sample("llama", Warm, time.Duration(i)*time.Second))
+	}
+	b.rings["llama"] = map[Tier][]Sample{Warm: history}
+	got := b.Estimate("llama", Warm)
+	if !got.Known || got.Samples != len(history) || got.Took != time.Duration(maxSamples)*time.Second/2 {
+		t.Fatalf("estimate from %d loaded samples: %+v", len(history), got)
+	}
+}
+
+func BenchmarkBookEstimate(b *testing.B) {
+	book := emptyBook()
+	for i := 0; i < maxSamples; i++ {
+		book.Record(sample("llama", Cold, time.Duration(1+(i*7)%maxSamples)*time.Second))
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		book.Estimate("llama", Cold)
+	}
+}

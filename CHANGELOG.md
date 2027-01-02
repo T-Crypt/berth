@@ -35,6 +35,9 @@ has a matching GitHub release whose body comes from its section below.
   aged batch request waits for space that no drain can free.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
+- Waiters and `berth queue` now see positions and start estimates for the named card,
+  including requests waiting for several cards. Estimates count measured starts in order.
+  A timeout identifies the card that held up the request.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
 - The gateway test for queue position no longer races the lease timeout.
 

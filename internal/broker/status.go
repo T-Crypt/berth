@@ -103,10 +103,12 @@ func (b *Broker) Status() proto.Status {
 	for _, l := range b.holders() {
 		st.Leases = append(st.Leases, view(l, l.granted))
 	}
+	var cost startCost
 	for i, l := range b.queue {
 		pl := view(l, l.arrived)
 		pl.Position = i + 1
-		pl.EstimateS = b.startCost(b.queue[:i+1]).seconds()
+		b.addStart(&cost, l)
+		pl.EstimateS = cost.total.Seconds()
 		st.Waiting = append(st.Waiting, pl)
 	}
 	for _, s := range b.squatters {

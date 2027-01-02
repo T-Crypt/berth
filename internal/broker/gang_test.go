@@ -5,10 +5,13 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/eventlog"
@@ -67,6 +70,26 @@ func releasePair(t *testing.T, ls []*Lease) {
 	for _, l := range ls {
 		l.Release()
 	}
+}
+
+// A multi-card timeout should tell the caller which card blocked the
+// request, even when the first card in lock order could grant its share.
+func TestSeveralCardsTimeoutNamesTheBusyCard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bs := node(t, "gpu0", "gpu1")
+		game := must(t, acquire(bs[1], Request{Engine: "game", Priority: Hold, Pinned: true}))
+		defer game.Release()
+		_, err := AcquireAll(t.Context(), bs, nil, Request{Engine: "chat", Priority: Interactive, Wait: time.Second}, nil)
+		const want = "gave up after 1s: gpu1: next in line: held by game"
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want) {
+			t.Errorf("timeout = %v, want %q", err, want)
+		}
+		for _, b := range bs {
+			if len(b.Status().Waiting) != 0 || holds(b, "chat") {
+				t.Errorf("chat left a share on %s", b.cfg.Card)
+			}
+		}
+	})
 }
 
 // A lease on two cards is granted on both at once or on neither. While gpu1

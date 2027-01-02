@@ -57,79 +57,64 @@ func placeLine(seat int, ahead *lease) string {
 // starts in a waiter's chain, the line ends with the start estimate.
 // Called with b.mu held.
 func (b *Broker) notifyWait(q []*lease, headWhy string) {
+	var cost startCost
 	for i, w := range q {
 		var ahead *lease
 		if i > 0 {
 			ahead = q[i-1]
 		}
 		reason := placeLine(i+1, ahead) + headWhy
-		if est := b.startCost(q[:i+1]).line(); est != "" {
+		b.addStart(&cost, w)
+		if est := cost.line(); est != "" {
 			reason += "; " + est
 		}
 		b.setWait(w, reason)
 	}
 }
 
-// startCost is what the swap book can say about a chain of starts (every
-// seat ahead, then the waiter's own): the seconds the measured starts
-// take, and how many of the chain's starts the book has not measured.
-// Book is false when the broker has no book, and the cost carries
-// nothing.
+// startCost accumulates one prefix of the queue. Each seat adds its own
+// start once, including any unmeasured one. Keep the sum in nanoseconds
+// until it is reported so fractional seconds carry over to the next seat.
 type startCost struct {
-	book       bool
-	total      float64
+	total      time.Duration
+	starts     int
 	unmeasured int
-	ahead      int
 }
 
-func (b *Broker) startCost(chain []*lease) startCost {
-	sc := startCost{ahead: len(chain) - 1}
+func (b *Broker) addStart(sc *startCost, w *lease) {
 	book := b.cfg.SwapCost
 	if book == nil {
-		return sc
+		return
 	}
-	sc.book = true
-	var total time.Duration
-	for _, w := range chain {
-		if es := book.Estimate(w.key(), b.startTier(w)); es.Known {
-			total += es.Took
-		} else {
-			sc.unmeasured++
-		}
+	sc.starts++
+	if es := book.Estimate(w.key(), b.startTier(w)); es.Known {
+		sc.total += es.Took
+	} else {
+		sc.unmeasured++
 	}
-	sc.total = total.Seconds()
-	return sc
 }
 
 // line is the estimate a wait reason ends with, or "" when the cost
 // carries nothing.
 func (sc startCost) line() string {
+	ahead := sc.starts - 1
 	switch {
-	case !sc.book:
+	case sc.starts == 0:
 		return ""
 	case sc.unmeasured == 0:
-		line := fmt.Sprintf("start about %d s once the card frees", int(sc.total))
-		if sc.ahead > 0 {
-			line += " (" + startsWord(sc.ahead) + " ahead, measured)"
+		line := fmt.Sprintf("start about %d s once the card frees", int(sc.total.Seconds()))
+		if ahead > 0 {
+			line += " (" + startsWord(ahead) + " ahead, measured)"
 		} else {
 			line += " (measured)"
 		}
 		return line
-	case sc.unmeasured == sc.ahead+1:
+	case sc.unmeasured == sc.starts:
 		return "its start is unmeasured"
 	default:
 		return fmt.Sprintf("start at least %d s once the card frees (%s ahead, %d unmeasured)",
-			int(sc.total), startsWord(sc.ahead), sc.unmeasured)
+			int(sc.total.Seconds()), startsWord(ahead), sc.unmeasured)
 	}
-}
-
-// seconds is the figure the status carries: the measured sum, 0 when the
-// cost carries nothing.
-func (sc startCost) seconds() float64 {
-	if !sc.book {
-		return 0
-	}
-	return sc.total
 }
 
 // startsWord is a count of starts as the reader sees it: "1 start",

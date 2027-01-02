@@ -143,6 +143,20 @@ func (l *Log) Close() error {
 	return err
 }
 
+// LeaseNumber is the number berthd gave a lease, or zero for an
+// unrecognized ID. Engine names can themselves contain dashes.
+func LeaseNumber(id string) uint64 {
+	i := strings.LastIndexByte(id, '-')
+	if i < 0 {
+		return 0
+	}
+	n, err := strconv.ParseUint(id[i+1:], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // LastLease is the highest lease number the kept events name, so a
 // restarted berthd does not hand out lease IDs its history already uses.
 func (l *Log) LastLease() uint64 {
@@ -150,13 +164,7 @@ func (l *Log) LastLease() uint64 {
 	defer l.mu.Unlock()
 	var n uint64
 	for _, e := range l.events {
-		i := strings.LastIndexByte(e.Lease, '-')
-		if i < 0 {
-			continue
-		}
-		if v, err := strconv.ParseUint(e.Lease[i+1:], 10, 64); err == nil && v > n {
-			n = v
-		}
+		n = max(n, LeaseNumber(e.Lease))
 	}
 	return n
 }

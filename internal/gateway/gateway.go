@@ -1497,23 +1497,57 @@ func (g *Gateway) leave(ctx context.Context, e *config.Engine, s *started) {
 	}
 }
 
+// queuePlace returns the first of an engine's waiting leases. Each lease
+// needs all its cards, so take its furthest position and longest estimate.
+// The estimates include the same start and must not be added together.
+func queuePlace(waiting []proto.Lease, engine string) (int, time.Duration) {
+	type place struct {
+		position int
+		seconds  float64
+	}
+	var leases []place
+	byID := make(map[string]int)
+	for _, l := range waiting {
+		if l.Engine != engine || l.Position <= 0 {
+			continue
+		}
+		i, seen := byID[l.ID]
+		if !seen {
+			i = len(leases)
+			leases = append(leases, place{})
+			if l.ID != "" {
+				byID[l.ID] = i
+			}
+		}
+		leases[i].position = max(leases[i].position, l.Position)
+		leases[i].seconds = max(leases[i].seconds, l.EstimateS)
+	}
+	var first place
+	for _, p := range leases {
+		if first.position == 0 || p.position < first.position {
+			first = p
+		}
+	}
+	return first.position, time.Duration(first.seconds * float64(time.Second))
+}
+
 // queued adds where the engine's lease waits to a start that timed out: its
 // place in line and the broker's start estimate. The estimate counts only the
-// measured starts ahead of it, never the holder's time left, so it is a lower
+// measured starts through this one, never the holder's time left, so it is a lower
 // bound, and the client is told to retry no sooner than it or 30 s.
 func (g *Gateway) queued(e *config.Engine, se *startError) *startError {
 	v := node.View(g.nodeStatus(), e.GPU)
 	if v == nil {
 		return se
 	}
-	for _, l := range v.Waiting {
-		if l.Engine == e.Name && l.Position > 0 && (se.queue == 0 || l.Position < se.queue) {
-			se.queue, se.estimate = l.Position, time.Duration(l.EstimateS*float64(time.Second))
-		}
-	}
+	se.queue, se.estimate = queuePlace(v.Waiting, e.Name)
 	if se.queue > 0 {
 		se.retry = max(30*time.Second, se.estimate)
-		se.msg += fmt.Sprintf("; its lease is number %d in line for the card", se.queue)
+		if len(v.GPUs) > 1 {
+			se.msg += fmt.Sprintf("; its lease is number %d in line on the card with the most starts ahead", se.queue)
+		} else {
+			se.msg += fmt.Sprintf("; its lease is number %d in line for the card", se.queue)
+		}
 	}
 	return se
 }

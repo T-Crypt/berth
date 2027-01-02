@@ -1108,6 +1108,37 @@ func TestQueuedStartHeaders(t *testing.T) {
 	}
 }
 
+// A lease on several cards needs all its shares. Their queue estimates
+// include the same engine start, so adding them would count it twice.
+func TestQueuedStartNeedsEveryCard(t *testing.T) {
+	for _, tc := range []struct {
+		one, two            proto.Lease
+		queue, start, retry string
+	}{
+		{proto.Lease{Position: 1, EstimateS: 15}, proto.Lease{Position: 3, EstimateS: 54.2}, "3", "55; lower-bound", "55"},
+		{proto.Lease{Position: 3, EstimateS: 54.2}, proto.Lease{Position: 1, EstimateS: 15}, "3", "55; lower-bound", "55"},
+		{proto.Lease{Position: 2, EstimateS: 17}, proto.Lease{Position: 2, EstimateS: 48}, "2", "48; lower-bound", "48"},
+		{proto.Lease{Position: 2, EstimateS: 51}, proto.Lease{Position: 3, EstimateS: 20}, "3", "51; lower-bound", "51"},
+		{proto.Lease{Position: 1}, proto.Lease{Position: 2}, "2", "", "30"},
+	} {
+		tc.one.ID, tc.one.Engine, tc.one.Card = "split", "main", "gpu0"
+		tc.two.ID, tc.two.Engine, tc.two.Card = "split", "main", "gpu1"
+		sock := statusDaemon(t, proto.Status{
+			GPUs:    []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+			Waiting: []proto.Lease{tc.one, tc.two, {ID: "later", Engine: "main", Card: "gpu1", Position: 4, EstimateS: 120}},
+		})
+		g := &Gateway{Socket: sock, Log: slogDiscard()}
+		e := &config.Engine{Name: "main", GPU: "gpu0,gpu1"}
+		w := httptest.NewRecorder()
+		g.startFailed(t.Context(), w, e.Name, "chat", g.queued(e, &startError{code: "not_ready", msg: "main did not answer"}), false)
+		h := w.Header()
+		got := [...]string{h.Get("X-Berth-Queue-Position"), h.Get("X-Berth-Start-Estimate"), h.Get("Retry-After")}
+		if got != [...]string{tc.queue, tc.start, tc.retry} {
+			t.Errorf("positions %d and %d: queue, estimate, retry = %q", tc.one.Position, tc.two.Position, got)
+		}
+	}
+}
+
 func TestModelAlias(t *testing.T) {
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {

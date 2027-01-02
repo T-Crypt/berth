@@ -6,7 +6,7 @@ package swapcost
 import (
 	"encoding/json"
 	"os"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/fsx"
@@ -82,11 +82,17 @@ func (b *Book) Estimate(engine string, tier Tier) Estimate {
 	if len(samples) == 0 {
 		return es
 	}
-	tooks := make([]time.Duration, len(samples))
+	// Keep the usual ring on the stack. A book read from disk can
+	// contain more than maxSamples, so still price the whole history.
+	tooks := make([]time.Duration, maxSamples)
+	if len(samples) > len(tooks) {
+		tooks = make([]time.Duration, len(samples))
+	}
+	tooks = tooks[:len(samples)]
 	for i, s := range samples {
 		tooks[i] = s.Took
 	}
-	sort.Slice(tooks, func(i, j int) bool { return tooks[i] < tooks[j] })
+	slices.Sort(tooks)
 	n := len(tooks)
 	if n%2 == 1 {
 		es.Took = tooks[n/2]

@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,4 +174,106 @@ func TestStatusCarriesPlaceAndEstimate(t *testing.T) {
 			t.Fatalf("granted lease %+v carries a place or estimate, want neither", l)
 		}
 	}
+}
+
+// A lease waiting for its second card still has a place on the first.
+// The waiter behind it should hear the same place and cost Status reports.
+func TestWaitBehindSeveralCards(t *testing.T) {
+	bs := node(t, "gpu0", "gpu1")
+	book, err := swapcost.NewBook("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.Record(swapcost.Sample{Engine: "pair", Tier: swapcost.Cold, Took: 30 * time.Second})
+	book.Record(swapcost.Sample{Engine: "solo", Tier: swapcost.Cold, Took: 20 * time.Second})
+	bs[0].cfg.SwapCost = book
+	holder := must(t, acquire(bs[1], Request{Engine: "game", Priority: Hold, Pinned: true}))
+
+	var next *waitAcquire
+	ls, err := AcquireAll(t.Context(), bs, nil, Request{Engine: "pair", Priority: Interactive}, func(string) {
+		if next != nil {
+			return
+		}
+		next = acquireW(bs[0], Request{Engine: "solo", Priority: Batch})
+		got := firstReason(t, next)
+		row := leaseRow(t, bs[0], "solo")
+		if row.Position != 2 || row.EstimateS != 50 {
+			t.Fatalf("solo in status = %+v, want second with a 50 s start", row)
+		}
+		const want = "2nd in line (behind interactive pair): pair fits on gpu0; waiting for its other cards; start about 50 s once the card frees (1 start ahead, measured)"
+		if got != want {
+			t.Errorf("solo heard %q, want %q", got, want)
+		}
+		holder.Release()
+		tickAll(bs)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range ls {
+		l.Release()
+	}
+	must(t, next.ch).Release()
+}
+
+// A repeated engine can be cold on one request and warm on the next.
+// Count both, skip unknown starts, and keep fractions through the sum.
+func TestQueueAddsMeasuredStartsInOrder(t *testing.T) {
+	book, err := swapcost.NewBook("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.Record(swapcost.Sample{Engine: "family", Tier: swapcost.Cold, Took: 1375 * time.Millisecond})
+	book.Record(swapcost.Sample{Engine: "family", Tier: swapcost.Warm, Took: 875 * time.Millisecond})
+	b := New(Config{SwapCost: book}, nil, procs.Map{})
+	b.queue = []*lease{
+		{engine: "unknown"},
+		{engine: "one", group: "family"},
+		{engine: "two", group: "family", resumed: true},
+		{engine: "one", group: "family"},
+	}
+	b.mu.Lock()
+	b.notifyWait(b.queue, "card busy")
+	b.mu.Unlock()
+	st := b.Status()
+	if len(st.Waiting) != 4 {
+		t.Fatalf("got %d waiting", len(st.Waiting))
+	}
+	for i, want := range []float64{0, 1.375, 2.25, 3.625} {
+		if got := st.Waiting[i].EstimateS; got != want {
+			t.Errorf("seat %d: %g s, want %g", i+1, got, want)
+		}
+	}
+	const tail = "start at least 3 s once the card frees (3 starts ahead, 1 unmeasured)"
+	if got := b.queue[3].lastWait; !strings.HasSuffix(got, tail) {
+		t.Errorf("last wait = %q, want suffix %q", got, tail)
+	}
+}
+
+func BenchmarkMeasuredQueue(b *testing.B) {
+	book, err := swapcost.NewBook("")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 1; i <= 20; i++ {
+		book.Record(swapcost.Sample{Engine: "chat", Tier: swapcost.Cold, Took: time.Duration(i) * time.Second})
+	}
+	broker := New(Config{SwapCost: book}, nil, procs.Map{})
+	for range 64 {
+		broker.queue = append(broker.queue, &lease{engine: "chat"})
+	}
+	b.Run("status", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			broker.Status()
+		}
+	})
+	b.Run("notify", func(b *testing.B) {
+		broker.mu.Lock()
+		defer broker.mu.Unlock()
+		b.ReportAllocs()
+		for b.Loop() {
+			broker.notifyWait(broker.queue, "card busy")
+		}
+	})
 }
