@@ -39,11 +39,19 @@ router's base URL. When unscoped metrics return 400 and `/props` reports
 online router. Only loaded models are polled, with autoload disabled.
 Counters are summed, slots carry the model ID, and the engine window is
 the largest reported by a loaded model. A child disappearing between
-polls does not mark the router down.
+polls does not mark the router down. Throughput uses two readings from the same
+set of models and proxies. A change in listing order alone keeps the measured rates.
+A metrics response can still report a busy model while omitting counters.
+Berth compares the token and time series for decode and prefill separately.
+When one phase loses or regains a series, its first reading becomes a new
+baseline. The other phase can still show progress. A reported zero is a value.
 
 llama.cpp adds a request's tokens to its counters only when the request ends. While a
 request runs, an engine card shows the decode and prefill rates its last finished request
 measured, and 0 once the engine is idle.
+If an engine stays up but its metrics disappear, the next total becomes a new baseline.
+Rates and counter deltas on the leaderboard resume with the following reading. Requests
+from the engine's own log still count during the gap.
 
 ## ComfyUI as a suite
 

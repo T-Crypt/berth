@@ -710,7 +710,9 @@ The default fail-open policy and native parking path remain unchanged.
 ## End a ComfyUI session
 
 `exit_comfyui_idle = true` (or `--exit-comfyui-idle`) releases a run after
-its first completed job. Existing history does not count as new work.
+its first completed job. Existing history does not count as new work. Deleting the newest
+record can reveal an older job. When its completion time is available, Berth checks that
+it belongs to this session. Without timestamps, Berth uses the change of job ID.
 `exit_comfyui_idle_after` (or `--exit-comfyui-idle-after`) also releases a
 session that receives no work; zero leaves that wait without a deadline.
 These options require `drain_comfyui` and cannot combine with `keep_comfyui_up`.
