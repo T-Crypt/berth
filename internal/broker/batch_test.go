@@ -183,3 +183,46 @@ func TestEndBatchByHand(t *testing.T) {
 		t.Error("a second EndBatch found the batch again")
 	}
 }
+
+// The device tick sees an idle reading from five seconds ago. Another
+// image can be in the queue by the time the engine is polled again.
+func TestBatchWaitsForAnIdleReadingAtGrace(t *testing.T) {
+	b, clk, q := batchBroker(t)
+	poll := newMinClock(turnBase)
+	b.cfg.BusySince = func(k string, since time.Time) (bool, bool) {
+		if poll.now().Before(since) {
+			return false, false
+		}
+		return q.read(k)
+	}
+	comfy := must(t, acquire(b, Request{Engine: "comfyui", Priority: Foreground}))
+	defer comfy.Release()
+	b.Batch("comfyui", 0, 0)
+	b.Tick(t.Context())
+	edge := turnBase.Add(DefaultBatchGrace)
+	poll.set(edge.Add(-5 * time.Second))
+	clk.set(edge)
+	b.Tick(t.Context())
+	if got := batchEvents(b); len(got) != 1 {
+		t.Fatalf("ended on a reading from inside the grace: %v", got)
+	}
+
+	// The next poll sees the image. When the queue empties, wait
+	// another full grace, then end on the first confirming reading.
+	q.busy.Store(true)
+	poll.set(edge)
+	b.Tick(t.Context())
+	q.busy.Store(false)
+	clk.set(edge.Add(5 * time.Second))
+	poll.set(clk.now())
+	b.Tick(t.Context())
+	if got := batchEvents(b); len(got) != 1 {
+		t.Fatalf("did not restart the grace: %v", got)
+	}
+	poll.set(clk.now().Add(DefaultBatchGrace))
+	clk.set(poll.now().Add(time.Second))
+	b.Tick(t.Context())
+	if got := batchEvents(b); len(got) != 2 || !strings.Contains(got[1], "idle for 30s") {
+		t.Errorf("events after confirmed idle = %v", got)
+	}
+}

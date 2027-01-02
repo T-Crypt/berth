@@ -15,6 +15,26 @@ import (
 	"github.com/T-Crypt/berth/internal/proto"
 )
 
+// A reading can still be fresh for the engine while predating a new
+// grant. Neither an old idle nor an old busy sample describes that grant.
+func TestBusySinceGrant(t *testing.T) {
+	at := time.Now()
+	w := &Watcher{Engines: []config.Engine{{Name: "swap"}}, state: map[string]proto.Engine{}}
+	for _, n := range []float64{0, 1} {
+		w.state["swap"] = proto.Engine{Name: "swap", Up: true, At: at,
+			Models:  []proto.Model{{Name: "chat", State: "ready"}},
+			Metrics: proto.EngineMetrics{Processing: n, InFlightReported: true}}
+		for _, name := range []string{"swap", "chat"} {
+			if b, k := w.BusySince(name, at.Add(time.Nanosecond)); b || k {
+				t.Errorf("sample before grant for %s = %t,%t, want unknown", name, b, k)
+			}
+			if b, k := w.BusySince(name, at); !k || b != (n > 0) {
+				t.Errorf("sample at grant for %s = %t,%t, running %v", name, b, k, n)
+			}
+		}
+	}
+}
+
 func TestBusy(t *testing.T) {
 	now := time.Now()
 	w := &Watcher{Engines: []config.Engine{{Name: "llama-swap"}, {Name: "comfyui"}, {Name: "strata"}, {Name: "old"}}}

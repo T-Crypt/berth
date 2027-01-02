@@ -100,9 +100,23 @@ func (b *Broker) pruneBatches(now time.Time) {
 		if bt.idleFrom.IsZero() {
 			bt.idleFrom = now
 		}
-		if now.Sub(bt.idleFrom) >= bt.grace {
-			b.endBatch(k, fmt.Sprintf("idle for %s", bt.grace))
+		end := bt.idleFrom.Add(bt.grace)
+		if now.Before(end) {
+			continue
 		}
+		// Device ticks and engine polls run on different clocks. An idle
+		// reading from inside the grace can miss a job queued near its end.
+		if b.cfg.BusySince != nil && b.hasBatchLease(k) {
+			busy, known := b.cfg.BusySince(k, end)
+			if !known {
+				continue // wait for the poll without restarting the grace
+			}
+			if busy {
+				bt.idleFrom = time.Time{}
+				continue
+			}
+		}
+		b.endBatch(k, fmt.Sprintf("idle for %s", bt.grace))
 	}
 }
 
@@ -112,6 +126,10 @@ func (b *Broker) engineBusy(k string) bool {
 			return busy
 		}
 	}
+	return b.hasBatchLease(k)
+}
+
+func (b *Broker) hasBatchLease(k string) bool {
 	for _, l := range b.leases {
 		if l.engine == k || l.group == k {
 			return true

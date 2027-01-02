@@ -15,6 +15,13 @@ import (
 // engines lists (llama-swap leases each model under its own name). known is
 // false when no fresh reading answers that, and the caller should assume busy.
 func (w *Watcher) Busy(name string) (busy, known bool) {
+	return w.BusySince(name, time.Time{})
+}
+
+// BusySince is Busy restricted to readings started at or after since.
+// A poll started before a grant can finish after it with the previous
+// holder's activity.
+func (w *Watcher) BusySince(name string, since time.Time) (busy, known bool) {
 	if w == nil || name == "" {
 		return false, false
 	}
@@ -36,7 +43,7 @@ func (w *Watcher) Busy(name string) (busy, known bool) {
 		if !match {
 			continue
 		}
-		if !e.Up || time.Duration(e.Age*float64(time.Second)) > stale {
+		if !e.Up || e.At.Before(since) || time.Duration(e.Age*float64(time.Second)) > stale {
 			return false, false // down, loading, or an old reading: nobody can say it is idle
 		}
 		if e.Metrics.Processing > 0 || e.Metrics.Waiting > 0 {
