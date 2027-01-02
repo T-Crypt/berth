@@ -208,8 +208,10 @@ so stopping the gateway service does not stop the engines. They stay on the card
 and keep answering. `berth stop ENGINE` is how one is stopped on purpose, a parked or parking engine too. The daemon asks the engine's
 leases to give the card back through the normal stop ladder, as when another engine asks for it, and a
 lease frees only after a card read shows the engine's memory gone. `berth stop ENGINE --wait` follows
-the daemon's event log until the leases are freed (exit 0) or stuck (exit 2, pointing at `berth reclaim`
-for the stuck ones).
+the daemon's event log until each requested lease has an outcome. It waits for every card of
+a split model and reports each lease ID once. Exit 0 means all leases were freed. A runner that
+refuses a drain stays active or parked. Its lease appears in `refused` (exit 1). A stuck share takes
+precedence (exit 2, pointing at `berth reclaim` for the stuck leases).
 
 **Long waits and idle clients.** Cold starts take 12-85 s (table above), and minutes when the juggle
 guard holds a switch back: longer than many OpenAI clients wait before giving up. Streaming requests get the answer early: the gateway sends its SSE
@@ -834,6 +836,10 @@ pressure  = 10         # PSI "some avg10" that stops one parked copy (default 10
   about no RAM, and a resume reloads the model from disk at the cost of a
   normal load. Strata refuses an unload while a request runs (409), so
   that park fails and the engine drains.
+- **Stopping a running engine.** `berth stop ENGINE` asks the wrapper to exit
+  after its job boundary, even if a waiter already asked it to drain. The
+  wrapper skips parking for this stop. If it refuses the drain and keeps
+  serving, a later scheduler drain can park the engine again.
 - **Eviction.** A parked copy is stopped, least recently parked first,
   when it passes its ttl, when the machine's available RAM falls under the
   floor, or one step at a time under memory pressure. Stopping a parked

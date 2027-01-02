@@ -765,9 +765,10 @@ re-attached) is not Berth's to stop, and it is refused with its name. A
 lease that is already stuck after release is not stoppable either; berth
 reclaim names what it holds and, with --yes, stops it.
 
---wait follows the event log until every asked lease is freed or stuck.
-It exits 0 when all are freed, 2 when any is stuck, naming it and the
-reclaim that finishes the job.`,
+--wait follows every card of each requested lease. It exits 0 when all
+are freed, 1 if a wrapper refuses the drain and keeps its lease, or 2 if
+any lease is stuck. A stuck lease takes precedence and the report names
+the reclaim command that finishes the job.`,
 		Formats: []Format{FormatHuman, FormatJSON, FormatYAML},
 		Run:     runStop,
 	},

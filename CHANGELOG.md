@@ -17,6 +17,11 @@ has a matching GitHub release whose body comes from its section below.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)
+- `berth stop --wait` reports a refused drain and exits 1 when the model keeps its lease.
+- `berth stop --wait` now waits for every card of a split model and reports the lease stuck if any share is stuck.
+- `berth stop` now stops a running engine that supports parking instead of leaving it in RAM.
+- A parked engine keeps its RAM accounting during a stop and can still be resumed if the
+  runner refuses the drain.
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
