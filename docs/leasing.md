@@ -111,6 +111,12 @@
   training holder. An aged waiter that no drain can help does not block a
   later waiter that fits.
 
+  The daemon checks the gateway's [measured switch times](gateway.md#what-a-switch-costs)
+  once a second. New measurements apply to queued requests, both for start estimates
+  and for the default `age_after`. If the gateway uses a separate state directory,
+  point `berth daemon --costs PATH` at its `swapcost.json`. With `--costs ""` or
+  a missing or unreadable file, the daemon omits estimates and uses the `10m` default.
+
   Without an `order`, the engine with the most hours on the card through Berth over the last
   7 days ranks first (kept in `~/.local/state/berth/usage.json`); a tie leaves the holder in
   place. `berth run --group NAME` files a lease under an engine family: llama-swap runs each

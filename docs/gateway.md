@@ -314,6 +314,8 @@ The gateway runs a start and sees both ends of it: the grant its run printed, wh
 when the card showed free, and the engine's first answer. It times that pair for every
 start it runs and keeps the last 20 times per engine and tier in a book
 (`~/.local/state/berth/swapcost.json`), so it can price the next switch without guessing.
+The gateway uses `berth run --stamp-grant` to include the grant time in the run log.
+A model can answer before the log reader catches up. Its first answer still counts once.
 The wait for a free card belongs to the queue, not to the engine, so it is not part of the
 figure. A failed start records nothing, and so does an engine the gateway does not start itself
 (llama-swap's models load under llama-swap, so the gateway has nothing to time for them).

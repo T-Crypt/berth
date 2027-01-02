@@ -107,6 +107,7 @@ func testRun(argv []string) {
 	fs.String("api-key-env", "", "")
 	fs.String("api-key-file", "", "")
 	fs.Bool("pinned", false, "")
+	stampGrant := fs.Bool("stamp-grant", false, "")
 	switched := fs.Bool("switched", false, "")
 	fs.Bool("fail-closed", false, "")
 	fs.Bool("exit-comfyui-idle", false, "")
@@ -116,7 +117,7 @@ func testRun(argv []string) {
 	}
 	os.Exit(runner.Run(runner.Options{
 		Socket: *socket, Engine: *as, Group: *group, Priority: *prio, Needs: needs.Bytes(), Card: *card,
-		Switched: *switched, Wait: *wait, Grace: *grace, Argv: fs.Args(), Stderr: os.Stderr,
+		Switched: *switched, StampGrant: *stampGrant, Wait: *wait, Grace: *grace, Argv: fs.Args(), Stderr: os.Stderr,
 	}))
 }
 

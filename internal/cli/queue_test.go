@@ -5,11 +5,17 @@ package cli
 
 import (
 	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/T-Crypt/berth/internal/node"
 	"github.com/T-Crypt/berth/internal/proto"
 	"github.com/T-Crypt/berth/internal/server"
+	"github.com/T-Crypt/berth/internal/swapcost"
 )
 
 // ask sends one acquire over the real socket and leaves the connection open,
@@ -29,8 +35,9 @@ func ask(t *testing.T, sock string, m proto.Msg) *proto.Conn {
 }
 
 type queued struct {
-	ID     string `json:"id"`
-	Engine string `json:"engine"`
+	ID        string  `json:"id"`
+	Engine    string  `json:"engine"`
+	EstimateS float64 `json:"estimate_start_s"`
 }
 
 func queueJSON(t *testing.T, sock string) []queued {
@@ -91,4 +98,47 @@ func TestQueueAgainstADaemon(t *testing.T) {
 	if code == 0 || !strings.Contains(errOut, "no waiter nope-9") {
 		t.Fatalf("unknown id (exit %d): %s", code, errOut)
 	}
+}
+
+// A gateway can save new measurements while the daemon and the waiters
+// are already running. Both shares should see the new median.
+func TestQueueUsesUpdatedSwitchCosts(t *testing.T) {
+	sock, brokers := serveNode(t, "gpu0", "gpu1")
+	cards := []*node.Card{{B: brokers[0]}, {B: brokers[1]}}
+	ask(t, sock, proto.Msg{Engine: "holder", Card: "gpu0,gpu1", Priority: "foreground", Pinned: true})
+	waitUntil(t, func() bool {
+		return len(brokers[0].Status().Leases) == 1 && len(brokers[1].Status().Leases) == 1
+	})
+	ask(t, sock, proto.Msg{Engine: "orchard", Card: "gpu0,gpu1", Priority: "interactive", Wait: 30})
+	waitUntil(t, func() bool { return len(queueJSON(t, sock)) == 2 })
+
+	costs := switchCosts{path: filepath.Join(t.TempDir(), "swapcost.json")}
+	check := func(want float64) {
+		t.Helper()
+		costs.refresh(cards, slog.Default())
+		q := queueJSON(t, sock)
+		if len(q) != 2 || q[0].EstimateS != want || q[1].EstimateS != want {
+			t.Fatalf("queue = %+v, want %g seconds on each card", q, want)
+		}
+	}
+	check(0)
+	book, err := swapcost.NewBook(costs.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(d time.Duration) {
+		t.Helper()
+		book.Record(swapcost.Sample{Engine: "orchard", Tier: swapcost.Cold, Took: d})
+		if err := book.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(45 * time.Second)
+	check(45)
+	save(25 * time.Second)
+	check(35)
+	if err := os.Remove(costs.path); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
 }

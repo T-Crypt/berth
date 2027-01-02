@@ -78,7 +78,7 @@ func (g *Gateway) spawnRun(name string, s *started, o runner.Options, log *slog.
 // runArgv renders the options as `berth run`'s own flags; the engine's
 // command follows the caller's "--".
 func runArgv(o runner.Options) []string {
-	args := []string{"run", "--socket", o.Socket, "--as", o.Engine}
+	args := []string{"run", "--socket", o.Socket, "--as", o.Engine, "--stamp-grant"}
 	if o.Group != "" {
 		args = append(args, "--group", o.Group)
 	}

@@ -14,6 +14,10 @@ has a matching GitHub release whose body comes from its section below.
 ### Fixed
 
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
+- The gateway no longer records a start as warm because a copy is parked on a different GPU.
+- The gateway measures fast engine starts even when their first answer arrives before it reads the grant log.
+- `berth daemon` now reads the gateway's measured switch times for queue estimates
+  and the default batch aging threshold, including updates while it runs.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an

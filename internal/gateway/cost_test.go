@@ -14,9 +14,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/config"
+	"github.com/T-Crypt/berth/internal/proto"
 	"github.com/T-Crypt/berth/internal/runner"
 	"github.com/T-Crypt/berth/internal/swapcost"
 )
@@ -48,6 +50,73 @@ type estimateRow struct {
 type costBody struct {
 	Engine    string        `json:"engine"`
 	Estimates []estimateRow `json:"estimates"`
+}
+
+// A parked copy of the same model on another GPU cannot make this start warm.
+func TestStartCostUsesTheEnginesCard(t *testing.T) {
+	st := proto.Status{
+		GPUs:   []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+		Leases: []proto.Lease{{Engine: "orchard", Card: "gpu1", State: "parked"}},
+	}
+	g := &Gateway{Socket: statusDaemon(t, st)}
+	for _, tc := range []struct {
+		gpu    string
+		parked bool
+	}{
+		{"gpu0", false},
+		{"gpu1", true},
+		{"gpu0,gpu1", true},
+	} {
+		e := config.Engine{Name: "orchard", GPU: tc.gpu}
+		if got := g.readPosition(&e).parked; got != tc.parked {
+			t.Errorf("parked on %s = %t, want %t", e.GPU, got, tc.parked)
+		}
+	}
+	// A status without a GPU inventory still reports the parked engine.
+	old := proto.Status{Leases: []proto.Lease{{Engine: "orchard", State: "parked"}}}
+	legacy := &Gateway{Socket: statusDaemon(t, old)}
+	if !legacy.readPosition(&config.Engine{Name: "orchard"}).parked {
+		t.Error("lost the parked engine on a node without a card list")
+	}
+}
+
+// A fast start can answer before the gateway reads its grant line.
+// Measure from the time the run printed to the first answer in either order.
+func TestSwitchCostUsesGrantTime(t *testing.T) {
+	for _, order := range []string{"grantFirst", "answerFirst"} {
+		t.Run(order, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "engine.log")
+			synctest.Test(t, func(t *testing.T) {
+				g := &Gateway{Log: discard()}
+				e := &config.Engine{Name: "garden"}
+				s := &started{pos: &position{}, stderr: &lockedBuf{}, output: &tailBuf{}}
+				line := "berth: granted garden-1, at " + time.Now().UTC().Format(time.RFC3339Nano) + "\n"
+				if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+					t.Fatal(err)
+				}
+				read := func() {
+					stop := make(chan struct{})
+					close(stop)
+					g.followEngine(e.Name, path, 0, stop, make(chan struct{}), s)
+				}
+				time.Sleep(25 * time.Millisecond)
+				if order == "grantFirst" {
+					read()
+				}
+				time.Sleep(75 * time.Millisecond)
+				g.markAnswered(e, s)
+				time.Sleep(25 * time.Millisecond)
+				if order == "answerFirst" {
+					read()
+				}
+				g.markAnswered(e, s)
+				got := g.costBook().Estimate(e.Name, swapcost.Cold)
+				if got.Samples != 1 || got.Took != 100*time.Millisecond {
+					t.Errorf("got %d samples at %s, want one at 100ms", got.Samples, got.Took)
+				}
+			})
+		})
+	}
 }
 
 // The cost route answers one estimate per tier: a pair the book has

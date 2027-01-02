@@ -13,10 +13,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/fit"
+	"github.com/T-Crypt/berth/internal/node"
 	"github.com/T-Crypt/berth/internal/pagecache"
 	"github.com/T-Crypt/berth/internal/swapcost"
 )
@@ -40,8 +42,10 @@ func (g *Gateway) costBook() *swapcost.Book {
 // were parked in host RAM, and what share of its files the kernel page
 // cache held. The tier a sample is recorded under is read from it.
 type position struct {
-	parked bool
-	cached float64
+	parked     bool
+	cached     float64
+	readAt     time.Time // a grant for this start cannot precede it
+	answeredAt time.Time // first answer to the gateway that started the engine
 }
 
 // readPosition takes the engine's position now, at the moment its start
@@ -51,7 +55,13 @@ type position struct {
 // checked, leaves the share 0: a part of the answer would be a wrong
 // fraction, and cold is the honest reading of not knowing.
 func (g *Gateway) readPosition(e *config.Engine) *position {
-	pos := &position{parked: fit.Parked(g.nodeStatus(), e.Name)}
+	st := g.nodeStatus()
+	// A copy parked on a different card cannot resume here. Keep the
+	// node-wide answer when the daemon cannot identify the cards.
+	if v := node.View(st, e.GPU); v != nil {
+		st = v
+	}
+	pos := &position{readAt: time.Now(), parked: fit.Parked(st, e.Name)}
 	files, _ := prefetchFiles(e.Prefetch)
 	if len(files) == 0 {
 		return pos
@@ -71,40 +81,57 @@ func (g *Gateway) readPosition(e *config.Engine) *position {
 	return pos
 }
 
-// stampGrant notes the moment the run printed its grant, the point the
-// card was free. Engines this gateway adopted carry no position: their
-// starts were run by a previous gateway, and grants the follower sees on
-// them complete the engine record but are never measured.
-func (g *Gateway) stampGrant(s *started) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if s.pos != nil && s.grantAt.IsZero() {
-		s.grantAt = time.Now()
+// stampGrant reads the run's clock even when the first answer raced ahead
+// of the log reader. Older grant lines only tell us when we saw them.
+func (g *Gateway) stampGrant(s *started, name, line string) {
+	observed := time.Now()
+	_, metadata, _ := strings.Cut(line, ", ")
+	field, _, _ := strings.Cut(metadata, ",")
+	var stamp time.Time
+	if value, ok := strings.CutPrefix(field, "at "); ok {
+		stamp, _ = time.Parse(time.RFC3339Nano, value)
 	}
-}
-
-// markAnswered closes a start whose engine just answered: the failure
-// cooldown clears, and when this gateway ran the start and saw its grant,
-// the switch from that grant to this answer goes into the book once,
-// whichever waiting request noticed the answer first.
-func (g *Gateway) markAnswered(e *config.Engine, s *started) {
-	var sample *swapcost.Sample
 	g.mu.Lock()
-	s.answered = true
-	if !s.recorded && s.pos != nil && !s.grantAt.IsZero() {
-		s.recorded = true
-		now := time.Now()
-		sample = &swapcost.Sample{
-			Engine: e.Name,
-			Tier:   swapcost.TierFor(s.pos.parked, false, s.pos.cached),
-			Took:   now.Sub(s.grantAt),
-			At:     now,
+	if s.pos != nil && s.grantAt.IsZero() {
+		s.grantAt = observed
+		if !stamp.IsZero() && !stamp.Before(s.pos.readAt) && !stamp.After(observed) {
+			s.grantAt = stamp
 		}
 	}
-	delete(g.failed, e.Name)
+	sample := s.switchSample(name)
 	g.mu.Unlock()
 	if sample != nil {
 		g.saveSwitch(*sample)
+	}
+}
+
+// markAnswered clears the failure cooldown and keeps only the first answer.
+func (g *Gateway) markAnswered(e *config.Engine, s *started) {
+	g.mu.Lock()
+	if !s.answered && s.pos != nil {
+		s.pos.answeredAt = time.Now()
+	}
+	s.answered = true
+	delete(g.failed, e.Name)
+	sample := s.switchSample(e.Name)
+	g.mu.Unlock()
+	if sample != nil {
+		g.saveSwitch(*sample)
+	}
+}
+
+// switchSample pairs the two observations once, under g.mu. A start
+// without a known initial position or a positive duration has no sample.
+func (s *started) switchSample(name string) *swapcost.Sample {
+	if s.recorded || s.pos == nil || s.grantAt.IsZero() || !s.pos.answeredAt.After(s.grantAt) {
+		return nil
+	}
+	s.recorded = true
+	return &swapcost.Sample{
+		Engine: name,
+		Tier:   swapcost.TierFor(s.pos.parked, false, s.pos.cached),
+		Took:   s.pos.answeredAt.Sub(s.grantAt),
+		At:     s.pos.answeredAt,
 	}
 }
 

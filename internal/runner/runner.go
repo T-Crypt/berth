@@ -59,8 +59,9 @@ type Options struct {
 	// Exclusive: berth train --exclusive puts the granted cards in the
 	// driver's exclusive-process compute mode for the run's life, so no
 	// program outside Berth can open them either.
-	Exclusive bool
-	Switched  bool // a person's switch (the wake page's Launch, /v1/berth/switch): wins a juggle
+	Exclusive  bool
+	StampGrant bool // include the grant time in the gateway log
+	Switched   bool // a person's switch (the wake page's Launch, /v1/berth/switch): wins a juggle
 	// MinTurn is a minimum turn: while the lease is younger than it after
 	// the grant, no request of equal or lower priority drains it, and
 	// neither does a higher one; only a hold (a game, a call, berth hold)
@@ -567,10 +568,14 @@ func acquire(o Options, conn *proto.Conn, say func(string, ...any)) (proto.Msg, 
 			say("refused: %s", m.Reason)
 			return proto.Msg{}, false
 		case proto.OpGranted:
+			grant := m.Lease
+			if o.StampGrant {
+				grant += ", at " + time.Now().UTC().Format(time.RFC3339Nano)
+			}
 			if m.Reason != "" {
-				say("granted %s, WARNING: %s", m.Lease, m.Reason)
+				say("granted %s, WARNING: %s", grant, m.Reason)
 			} else {
-				say("granted %s", m.Lease)
+				say("granted %s", grant)
 			}
 			return m, true
 		}

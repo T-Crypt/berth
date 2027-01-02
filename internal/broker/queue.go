@@ -21,6 +21,14 @@ import (
 	"github.com/T-Crypt/berth/internal/swapcost"
 )
 
+// SetSwapCost replaces the book used for wait estimates and batch aging.
+// The caller leaves it unchanged while brokers read it. Nil clears it.
+func (b *Broker) SetSwapCost(book *swapcost.Book) {
+	b.mu.Lock()
+	b.cfg.SwapCost = book
+	b.mu.Unlock()
+}
+
 // ordinal is a seat's number in English: 1st, 2nd, 3rd, 4th, with the
 // teens as th no matter what the last digit says (11th, 12th, 13th).
 func ordinal(n int) string {
