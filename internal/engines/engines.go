@@ -383,7 +383,7 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) engineRead {
 	switch e.Type {
 	case "llamacpp", "ninfer":
 		var keys counterKeys
-		out.Metrics, keys, err = w.metrics(ctx, base+"/metrics", llamacpp)
+		out.Metrics, keys, err = w.metrics(ctx, base+"/metrics", nil)
 		// A router rejects unscoped metrics. Confirm its role before
 		// treating the model list as the liveness endpoint instead.
 		var status *httpStatusError
@@ -415,9 +415,9 @@ func (w *Watcher) read(ctx context.Context, e config.Engine) engineRead {
 					}
 				}
 			}
-			if ss, serr := w.slots(ctx, base+"/slots", "", ""); serr == nil {
+			if ss, reported, serr := w.slots(ctx, base+"/slots", "", ""); serr == nil {
 				out.Slots = ss
-				out.Metrics.InFlightReported = true
+				out.Metrics.InFlightReported = out.Metrics.InFlightReported || reported
 			}
 		}
 	case "custom":
@@ -606,7 +606,7 @@ func (w *Watcher) custom(ctx context.Context, base string, e config.Engine, out 
 		}
 	}
 	if e.Slots != "" {
-		ss, err := w.slots(ctx, base+e.Slots, "", "")
+		ss, reported, err := w.slots(ctx, base+e.Slots, "", "")
 		if err != nil && gate {
 			return err
 		}
@@ -616,6 +616,7 @@ func (w *Watcher) custom(ctx context.Context, base string, e config.Engine, out 
 			}
 		} else {
 			out.Slots = ss
+			out.Metrics.InFlightReported = out.Metrics.InFlightReported || reported
 		}
 	}
 	if authErr != nil {
@@ -666,13 +667,17 @@ func (w *Watcher) getKey(ctx context.Context, url, keyEnv string) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
 
-func (w *Watcher) metrics(ctx context.Context, url string, names map[string]string) (proto.EngineMetrics, counterKeys, error) {
+func (w *Watcher) metrics(ctx context.Context, url string, swap *swapTiming) (proto.EngineMetrics, counterKeys, error) {
 	var m proto.EngineMetrics
 	b, err := w.get(ctx, url)
 	if err != nil {
 		return m, counterKeys{}, err
 	}
 	vals := ParseProm(string(b))
+	names := llamacpp
+	if swap != nil {
+		names = swap.observe(vals)
+	}
 	counter := func(field string) (float64, string) {
 		name := names[field]
 		if value, ok := vals[name]; ok {
@@ -691,8 +696,32 @@ func (w *Watcher) metrics(ctx context.Context, url string, names map[string]stri
 	return m, keys, nil
 }
 
-// llamaSwap lists the running models and sums each upstream's llama.cpp
-// metrics, so the engine card shows what is actually loaded behind it.
+// vLLM and SGLang count tokens without busy seconds. When either
+// contributes a counter, rates must use wall time for the whole sum.
+type swapTiming struct {
+	promptWall, outputWall bool
+}
+
+// Match one family per proxy. Keep the llama.cpp reading on overlap.
+func (s *swapTiming) observe(vals map[string]float64) map[string]string {
+	for _, key := range llamacpp {
+		if _, ok := vals[key]; ok {
+			return llamacpp
+		}
+	}
+	for _, names := range []map[string]string{vllmNames, sglangNames} {
+		_, prompt := vals[names["prompt_tokens"]]
+		_, output := vals[names["output_tokens"]]
+		if prompt || output || inFlight(vals, names) {
+			s.promptWall = s.promptWall || prompt
+			s.outputWall = s.outputWall || output
+			return names
+		}
+	}
+	return llamacpp
+}
+
+// llamaSwap lists running models and sums each ready upstream's metrics.
 func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine, sources *counterSet) error {
 	b, err := w.get(ctx, base+"/running")
 	if err != nil {
@@ -711,6 +740,7 @@ func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine,
 	}
 	// The engine reports in-flight work only when every model on it does:
 	// one model that cannot say hides its requests from the sum.
+	var timing swapTiming
 	reported := true
 	for _, m := range r.Running {
 		out.Models = append(out.Models, proto.Model{Name: m.Model, State: m.State, File: models.ModelArg(m.Cmd)})
@@ -719,10 +749,16 @@ func (w *Watcher) llamaSwap(ctx context.Context, base string, out *proto.Engine,
 			continue
 		}
 		px := strings.TrimRight(m.Proxy, "/")
-		modelReported := w.llamaChild(ctx, px, "", out, sources, &out.Models[len(out.Models)-1])
+		modelReported := w.llamaChild(ctx, px, "", out, sources, &out.Models[len(out.Models)-1], &timing)
 		reported = reported && modelReported
 	}
 	out.Metrics.InFlightReported = reported
+	if timing.promptWall {
+		out.Metrics.PromptSeconds = 0
+	}
+	if timing.outputWall {
+		out.Metrics.OutputSeconds = 0
+	}
 	for _, md := range out.Models {
 		if md.State == "ready" && md.Window > out.Window {
 			out.Window = md.Window
@@ -758,7 +794,7 @@ func (w *Watcher) llamaRouter(ctx context.Context, base string, out *proto.Engin
 			continue
 		}
 		model := proto.Model{Name: m.ID, State: "loaded"}
-		if !w.llamaChild(ctx, base, "?autoload=false&model="+url.QueryEscape(m.ID), out, sources, &model) {
+		if !w.llamaChild(ctx, base, "?autoload=false&model="+url.QueryEscape(m.ID), out, sources, &model, nil) {
 			reported = false
 		}
 		out.Models = append(out.Models, model)
@@ -770,8 +806,8 @@ func (w *Watcher) llamaRouter(ctx context.Context, base string, out *proto.Engin
 
 // llamaChild reads one model behind llama-swap or llama.cpp's
 // router. It reports whether this child accounts for in-flight requests.
-func (w *Watcher) llamaChild(ctx context.Context, base, query string, out *proto.Engine, sources *counterSet, model *proto.Model) bool {
-	mm, keys, err := w.metrics(ctx, base+"/metrics"+query, llamacpp)
+func (w *Watcher) llamaChild(ctx context.Context, base, query string, out *proto.Engine, sources *counterSet, model *proto.Model, swap *swapTiming) bool {
+	mm, keys, err := w.metrics(ctx, base+"/metrics"+query, swap)
 	if err == nil {
 		// an upstream without /metrics still counts as loaded
 		sources.add(model.Name, base, keys)
@@ -790,9 +826,9 @@ func (w *Watcher) llamaChild(ctx context.Context, base, query string, out *proto
 			model.Window = p.NCtx
 		}
 	}
-	if ss, serr := w.slots(ctx, base+"/slots"+query, model.Name, ""); serr == nil {
+	if ss, reported, serr := w.slots(ctx, base+"/slots"+query, model.Name, ""); serr == nil {
 		out.Slots = append(out.Slots, ss...)
-		modelReported = true
+		modelReported = modelReported || reported
 	}
 	return modelReported
 }
@@ -810,34 +846,41 @@ func SlotBusy(state string, isProcessing bool) bool {
 // counts as processing on either. Any error - a 404 or 501 from a build
 // without the endpoint, a timeout - is the caller's to swallow, so an engine
 // without /slots stays up with no slot data.
-func (w *Watcher) slots(ctx context.Context, url, model, keyEnv string) ([]proto.Slot, error) {
+// The second return value says whether every slot reports activity.
+// An empty list reports no work. A null response or a row with only KV
+// counters cannot establish idle.
+func (w *Watcher) slots(ctx context.Context, url, model, keyEnv string) ([]proto.Slot, bool, error) {
 	b, err := w.getKey(ctx, url, keyEnv)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var raw []struct {
 		ID            int    `json:"id"`
 		State         string `json:"state"`
-		IsProcessing  bool   `json:"is_processing"`
+		IsProcessing  *bool  `json:"is_processing"`
 		NCtx          int    `json:"n_ctx"`
 		NPromptTokens int    `json:"n_prompt_tokens"`
 		NCache        int    `json:"n_prompt_tokens_cache"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
-		return nil, fmt.Errorf("/slots: %w", err)
+		return nil, false, fmt.Errorf("/slots: %w", err)
 	}
+	reported := raw != nil
 	out := make([]proto.Slot, 0, len(raw))
 	for _, s := range raw {
+		if s.IsProcessing == nil && s.State != "idle" && s.State != "processing" {
+			reported = false
+		}
 		out = append(out, proto.Slot{
 			ID:         "s" + strconv.Itoa(s.ID),
 			Model:      model,
 			Window:     s.NCtx,
 			Used:       s.NPromptTokens,
 			Cached:     s.NCache,
-			Processing: SlotBusy(s.State, s.IsProcessing),
+			Processing: SlotBusy(s.State, s.IsProcessing != nil && *s.IsProcessing),
 		})
 	}
-	return out, nil
+	return out, reported, nil
 }
 
 func (w *Watcher) ollama(ctx context.Context, base string, out *proto.Engine) error {
@@ -885,8 +928,9 @@ func (w *Watcher) strata(ctx context.Context, base, keyEnv string, out *proto.En
 	}
 	out.Models = append(out.Models, proto.Model{Name: h.Model, State: state, Window: h.MaxContext})
 	out.Window = h.MaxContext
-	if slots, err := w.slots(ctx, base+"/slots", h.Model, keyEnv); err == nil {
+	if slots, reported, err := w.slots(ctx, base+"/slots", h.Model, keyEnv); err == nil {
 		out.Slots = slots
+		out.Metrics.InFlightReported = reported
 	}
 	b, err = w.getKey(ctx, base+"/metrics", keyEnv)
 	if err != nil {
@@ -953,7 +997,7 @@ func (w *Watcher) strata(ctx context.Context, base, keyEnv string, out *proto.En
 		out.Metrics.Processing = 1
 	}
 	out.Metrics.Waiting = float64(m.Live.Queued)
-	out.Metrics.InFlightReported = m.Live.Running != nil || m.Live.State != ""
+	out.Metrics.InFlightReported = out.Metrics.InFlightReported || m.Live.Running != nil || m.Live.State != ""
 	out.Metrics.PromptTokens = m.Totals.PromptTokens
 	out.Metrics.OutputTokens = m.Totals.OutputTokens
 	out.Metrics.PromptSeconds = m.Totals.PromptMS / 1000

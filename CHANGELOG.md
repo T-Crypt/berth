@@ -23,6 +23,8 @@ has a matching GitHub release whose body comes from its section below.
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
 - `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
+- Handoffs now use activity from the engine on the requested card. Berth reads vLLM and SGLang
+  counters behind llama-swap and distinguishes idle slots from missing reports.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)

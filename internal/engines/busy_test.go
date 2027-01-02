@@ -97,3 +97,64 @@ func TestBusyIsUnknownWithoutAnInFlightFigure(t *testing.T) {
 		}
 	}
 }
+
+// A lease names an engine or group. An unrelated server may list a model
+// of the same name before that engine has even returned its first reading.
+func TestBusyPrefersTheNamedEngine(t *testing.T) {
+	now := time.Now()
+	idle := proto.Engine{Name: "edge", Up: true, At: now,
+		Models:  []proto.Model{{Name: "chat", State: "loaded"}},
+		Metrics: proto.EngineMetrics{InFlightReported: true}}
+	active := proto.Engine{Name: "chat", Up: true, At: now, Metrics: proto.EngineMetrics{Processing: 1, InFlightReported: true}}
+	for _, tc := range []struct {
+		name          string
+		first, second proto.Engine
+		busy, known   bool
+	}{
+		{"before-first-poll", idle, proto.Engine{}, false, false},
+		{"serving", idle, active, true, true},
+		{"down", idle, proto.Engine{Name: "chat", At: now}, false, false},
+		{"idle", proto.Engine{Name: "edge", Up: true, At: now, Models: idle.Models, Metrics: active.Metrics},
+			proto.Engine{Name: "chat", Up: true, At: now, Metrics: idle.Metrics}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &Watcher{Engines: []config.Engine{{Name: "edge"}, {Name: "chat"}}, state: map[string]proto.Engine{"edge": tc.first}}
+			if tc.second.Name != "" {
+				w.state["chat"] = tc.second
+			}
+			if b, k := w.Busy("CHAT"); b != tc.busy || k != tc.known {
+				t.Errorf("Busy(CHAT) = %t,%t want %t,%t", b, k, tc.busy, tc.known)
+			}
+		})
+	}
+}
+
+// The same model is loaded on two cards. Only the copy serving on the
+// holder's card can answer whether that holder is idle.
+func TestBusyUsesTheReplicaOnTheCard(t *testing.T) {
+	now := time.Now()
+	reading := func(name string, running float64) proto.Engine {
+		return proto.Engine{Name: name, At: now, Up: true, Models: []proto.Model{{Name: "chat", State: "ready"}},
+			Metrics: proto.EngineMetrics{Processing: running, InFlightReported: true}}
+	}
+	idle := config.Engine{Name: "left", GPU: "gpu0"}
+	active := config.Engine{Name: "right", GPU: "gpu2,00000000:4A:00.0"}
+	for _, pair := range [][]config.Engine{{idle, active}, {active, idle}} {
+		w := &Watcher{Engines: pair, state: map[string]proto.Engine{
+			"left": reading("left", 0), "right": reading("right", 1),
+		}}
+		for _, tc := range []struct {
+			card, addr  string
+			busy, known bool
+		}{
+			{"gpu0", "", false, true},
+			{"gpu2", "", true, true},
+			{"gpu7", "0000:4a:00.0", true, true},
+			{"gpu1", "", false, false},
+		} {
+			if b, k := w.BusyOn(tc.card, tc.addr)("CHAT"); b != tc.busy || k != tc.known {
+				t.Errorf("%s first, %s activity = %t,%t want %t,%t", pair[0].Name, tc.card, b, k, tc.busy, tc.known)
+			}
+		}
+	}
+}

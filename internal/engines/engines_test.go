@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/T-Crypt/berth/internal/config"
 )
@@ -649,5 +650,141 @@ func TestHeldRateDuringGeneration(t *testing.T) {
 		if got := decode(); got != step.want {
 			t.Fatalf("step %d: decode = %v t/s, want %v", i, got, step.want)
 		}
+	}
+}
+
+// A complete slot list can establish idle without a request gauge. A
+// partial reading can show work, but it cannot establish idle on its own.
+func TestSlotReadingsDetermineActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, slots, metrics string
+		busy, known                bool
+	}{
+		{"custom-idle", "custom", `[{"state":"idle"}]`, "", false, true},
+		{"strata-idle", "strata", `[{"is_processing":false}]`, "", false, true},
+		{"strata-totals", "strata", `[{"is_processing":false}]`, `{"totals":{"output_tokens":12}}`, false, true},
+		{"no-list", "llamacpp", `null`, "", false, false},
+		{"no-state", "ninfer", `[{"id":0,"n_ctx":4096}]`, "", false, false},
+		{"incomplete", "llamacpp", `[{"state":"idle"},{"id":1}]`, "", false, false},
+		{"partial-busy", "llamacpp", `[{"is_processing":true},{"id":1}]`, "", true, true},
+		{"empty", "llamacpp", `[]`, "", false, true},
+		{"gauge", "llamacpp", `[{"id":0}]`, "llamacpp:requests_processing 0\n", false, true},
+		{"queued", "strata", `[{"state":"idle"}]`, `{"live":{"queued":1}}`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/health":
+					fmt.Fprint(w, `{"loaded":true,"model":"chat"}`)
+				case "/slots":
+					fmt.Fprint(w, tc.slots)
+				case "/metrics":
+					if tc.kind == "strata" && tc.metrics == "" {
+						http.NotFound(w, r)
+						return
+					}
+					fmt.Fprint(w, tc.metrics)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			e := config.Engine{Name: "local", Type: tc.kind, URL: srv.URL}
+			if tc.kind == "custom" {
+				e.Slots = "/slots"
+			}
+			w := &Watcher{Engines: []config.Engine{e}}
+			w.Poll(t.Context())
+			if !w.Snapshot()[0].Up {
+				t.Fatal("slot telemetry changed liveness")
+			}
+			if b, k := w.Busy("local"); b != tc.busy || k != tc.known {
+				t.Errorf("activity = %t,%t want %t,%t", b, k, tc.busy, tc.known)
+			}
+		})
+	}
+}
+
+// A ready model's proxy can serve the same metrics Berth reads from
+// vLLM or SGLang directly. A zero gauge reports idle. A missing
+// gauge leaves activity unknown.
+func TestLlamaSwapReadsBackendMetrics(t *testing.T) {
+	for _, tc := range []struct {
+		name, family, gauges string
+		running, waiting     float64
+		known                bool
+	}{
+		{"running", "vllm", "vllm:num_requests_running{model_name=\"chat\"} 2\n", 2, 0, true},
+		{"queued", "sglang", "sglang:num_requests_waiting 1\n", 0, 1, true},
+		{"idle", "vllm", "vllm:num_requests_running 0\n", 0, 0, true},
+		{"unknown", "sglang", "", 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			child := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/metrics" {
+					http.NotFound(w, r)
+					return
+				}
+				reads.Add(1)
+				fmt.Fprintf(w, "%s:prompt_tokens_total 120\n%s:generation_tokens_total 12\n%s", tc.family, tc.family, tc.gauges)
+			}))
+			defer child.Close()
+			swap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/running" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprintf(w, `{"running":[{"model":"chat","state":"ready","proxy":%q}]}`, child.URL)
+			}))
+			defer swap.Close()
+			watcher := &Watcher{Engines: []config.Engine{{Name: "swap", Type: "llama-swap", URL: swap.URL}}}
+			watcher.Poll(t.Context())
+			e := watcher.Snapshot()[0]
+			m := e.Metrics
+			if !e.Up || !e.MetricsReported || reads.Load() != 1 {
+				t.Fatalf("up=%t reported=%t reads=%d", e.Up, e.MetricsReported, reads.Load())
+			}
+			if m.PromptTokens != 120 || m.OutputTokens != 12 || m.Processing != tc.running || m.Waiting != tc.waiting {
+				t.Errorf("upstream metrics = %+v", m)
+			}
+			if busy, known := watcher.Busy("chat"); known != tc.known || busy != (tc.running+tc.waiting > 0) {
+				t.Errorf("busy=%t known=%t", busy, known)
+			}
+		})
+	}
+}
+
+// A router can add tokens from several models. Dividing their sum by
+// just the llama.cpp model's busy seconds would inflate the rate.
+func TestLlamaSwapMixedRates(t *testing.T) {
+	var step atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/running":
+			fmt.Fprintf(w, `{"running":[
+				{"model":"a","state":"ready","proxy":"http://%s/a"},
+				{"model":"b","state":"ready","proxy":"http://%s/b"}
+			]}`, r.Host, r.Host)
+		case "/a/metrics":
+			n := step.Load() + 1
+			fmt.Fprintf(w, "llamacpp:tokens_predicted_total %d\nllamacpp:tokens_predicted_seconds_total %g\n", 10*n, float64(n)/8)
+		case "/b/metrics":
+			fmt.Fprintf(w, "vllm:generation_tokens_total %d\n", 30*step.Load())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	w := &Watcher{Engines: []config.Engine{{Name: "swap", Type: "llama-swap", URL: s.URL}}}
+	w.Poll(t.Context())
+	prev := w.Snapshot()[0]
+	step.Store(1)
+	w.Poll(t.Context())
+	cur := w.Snapshot()[0]
+	cur.At = prev.At.Add(2 * time.Second)
+	rates(&cur, prev)
+	if cur.Metrics.OutputTokens != 50 || cur.DecodeTPS != 20 {
+		t.Fatalf("output tokens = %g, rate = %g, want 50 and 20", cur.Metrics.OutputTokens, cur.DecodeTPS)
 	}
 }

@@ -3,7 +3,7 @@
 | Engine | Reader (`type`) | Found on its own | What Berth reads |
 |---|---|---|---|
 | llama.cpp `llama-server` | `llamacpp` | :8080 | tokens, rates, queue, context window, KV slots, the model from `model_alias` in `/props`. llama.cpp keeps no request log, so its leaderboard row comes from its counters and shows `-` for requests |
-| llama-swap | `llama-swap` | :8080 | every running model's upstream, request log, per-model window |
+| llama-swap | `llama-swap` | :8080 | tokens and queue from llama.cpp, vLLM and SGLang backends, request log, per-model window |
 | Ollama | `ollama` | :11434 | loaded models and their VRAM |
 | vLLM | `vllm` | :8000 | models, window; tokens and queue from `/metrics` |
 | SGLang | `sglang` | :30000 | models, window; tokens and queue with `--enable-metrics` |
@@ -28,6 +28,13 @@ are mutually exclusive. `berth run --api-key-file` uses the same source for drai
 detached gateway launches pass the source reference, never its contents. Other platforms
 use `api_key_env` and explicitly reject file credentials. An engine's figures are its
 own claims and are shown apart from what the driver measures.
+
+The `llama-swap` reader gets the model list from `/running` and reads `/metrics` once per
+ready proxy. If a proxy exposes more than one set of counters, Berth prefers llama.cpp,
+then vLLM, then SGLang. When a backend counts tokens without timing them, Berth uses
+elapsed time between polls for that combined rate. If a ready model reports neither
+an activity gauge nor a slot list, Berth can still detect work on other models but
+cannot confirm idle. Missing backend metrics leave the router online.
 
 A Strata entry needs `type = "strata"`. The `llamacpp` reader names no model, so its requests never reach the
 token ledger or the leaderboard. With `type = "strata"` each request lands under the model `/health` names, and two
