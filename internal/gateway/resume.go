@@ -58,13 +58,13 @@ func (g *Gateway) resume(ctx context.Context, e *config.Engine, switched bool) e
 	case m.Op != proto.OpGranted:
 		return fmt.Errorf("berthd answered the resume with op %q", m.Op)
 	}
-	return g.waitForWake(ctx, e.Name, since)
+	return g.waitForWake(ctx, e.Name, since, m.WakeID)
 }
 
-// waitForWake watches the event stream until lease.resumed names the
-// engine: the wake is what the gateway waits for, never the model list
-// the engine answers while parked.
-func (g *Gateway) waitForWake(ctx context.Context, engine string, since uint64) error {
+// waitForWake follows one attempt through a grant or a refusal. A fresh
+// wake on the same lease has another ID. An older daemon sends no ID, so
+// its clients still wait for the engine's next lease.resumed.
+func (g *Gateway) waitForWake(ctx context.Context, engine string, since, wakeID uint64) error {
 	wctx, cancel := context.WithTimeout(ctx, g.ready())
 	defer cancel()
 	conn, raw, err := server.Dial(g.Socket)
@@ -89,22 +89,38 @@ func (g *Gateway) waitForWake(ctx context.Context, engine string, since uint64) 
 		case err != nil:
 			return err
 		}
-		if m.Op == proto.OpEvent && m.Event != nil &&
-			m.Event.Kind == proto.EvResumed && m.Event.Engine == engine {
+		e := m.Event
+		if m.Op != proto.OpEvent || e == nil {
+			continue
+		}
+		if wakeID != 0 {
+			if e.WakeID != wakeID {
+				continue
+			}
+			if e.Kind == proto.EvRefused {
+				return &startError{code: "no_berth", msg: e.Detail}
+			}
+		} else if e.Engine != engine {
+			// An older daemon identifies the wake only by the engine.
+			continue
+		}
+		if e.Kind == proto.EvResumed {
 			return nil
 		}
 	}
 }
 
-// switchQueued tells berthd a person switched to e while its start waits in
-// the queue. Nothing queued is no error: the start may be granted already.
-func (g *Gateway) switchQueued(e *config.Engine) {
+// switchQueued tells berthd a person switched to e. A refusal means
+// there is no queued lease. The run may still be on its way to the queue.
+func (g *Gateway) switchQueued(e *config.Engine) (noWaiter bool) {
 	conn, raw, err := server.Dial(g.Socket)
 	if err != nil {
-		return
+		return false
 	}
 	defer raw.Close()
-	if conn.Send(proto.Msg{Op: proto.OpSwitch, Engine: e.Name}) == nil {
-		_, _ = conn.Recv()
+	if conn.Send(proto.Msg{Op: proto.OpSwitch, Engine: e.Name}) != nil {
+		return false
 	}
+	m, err := conn.Recv()
+	return err == nil && m.Op == proto.OpRefused
 }
