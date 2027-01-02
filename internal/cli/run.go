@@ -38,6 +38,7 @@ func runEngine(c *Context, training bool) int {
 	group := fs.String("group", "", "engine family for juggles and the usage ranking, e.g. llama-swap for each of its models (default: --as)")
 	prio := fs.String("priority", "interactive", "batch, interactive, foreground or hold")
 	pinned := fs.Bool("pinned", false, "never drained: the card stays CMD's until it exits (an app like Blender, or a training run; not an engine a request should swap out)")
+	stampGrant := fs.Bool("stamp-grant", false, "include the grant time in the log for gateway switch measurements")
 	switched := fs.Bool("switched", false, "a person's switch (the gateway sets it for the wake page's Launch and /v1/berth/switch): wins a juggle")
 	var needs config.MiBs
 	fs.Var(&needs, "needs-mib", "memory this engine needs in MiB; 0 = the whole card; with --gpu gpu0,gpu1, one size for every card or one per card in the same order (18000,6000)")
@@ -187,7 +188,7 @@ func runEngine(c *Context, training bool) int {
 	// Nothing here goes to stdout: the engine owns it. berth's own notices are
 	// diagnostics on stderr, and --quiet never hides the unprotected warning.
 	return runner.Run(runner.OptionsFor(&e, runner.Over{
-		Socket: *sock, Front: e.Front, Group: *group, Pinned: *pinned, Training: training, Exclusive: *exclusiveMode, Switched: *switched, Wait: *wait, Grace: *grace,
+		Socket: *sock, Front: e.Front, Group: *group, Pinned: *pinned, Training: training, Exclusive: *exclusiveMode, Switched: *switched, StampGrant: *stampGrant, Wait: *wait, Grace: *grace,
 		FailClosed: *failClosed, Argv: argv, Stderr: c.Err, Log: c.Log(),
 	}))
 }

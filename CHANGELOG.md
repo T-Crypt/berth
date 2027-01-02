@@ -39,6 +39,10 @@ has a matching GitHub release whose body comes from its section below.
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
+- The gateway no longer records a start as warm because a copy is parked on a different GPU.
+- The gateway measures fast engine starts even when their first answer arrives before it reads the grant log.
+- `berth daemon` now reads the gateway's measured switch times for queue estimates
+  and the default batch aging threshold, including updates while it runs.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.

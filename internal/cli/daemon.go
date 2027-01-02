@@ -33,6 +33,7 @@ import (
 	"github.com/T-Crypt/berth/internal/schedule"
 	"github.com/T-Crypt/berth/internal/server"
 	"github.com/T-Crypt/berth/internal/suite"
+	"github.com/T-Crypt/berth/internal/swapcost"
 )
 
 // reattachWindow is the flag value when the operator typed it, else the
@@ -63,6 +64,7 @@ func runDaemon(c *Context) int {
 	devicesFile := fs.String("devices", defaultStateFile("harbor-devices.json"), "devices paired to act from the harbor (berth pair); \"\" = pairing off")
 	scheduleFile := fs.String("schedule", defaultStateFile("schedule.json"), "the cards' bookings (berth schedule): runs, priority changes, downtime; \"\" = no schedule")
 	usageFile := fs.String("usage", defaultStateFile("usage.json"), "card-hours per engine, the default juggle ranking; \"\" = memory only")
+	costsFile := fs.String("costs", defaultStateFile("swapcost.json"), "the gateway's measured switch times for queue estimates and aging, empty to disable")
 	footprintFile := fs.String("footprint", defaultStateFile("footprint.json"), "VRAM measured per engine across restarts, the estimate behind EST. VRAM; \"\" = memory only")
 	eventsFile := fs.String("events", defaultStateFile("events.jsonl"), "the event stream across restarts, what berth events and berth why read; \"\" = memory only")
 	if code, done := c.Parse(fs); done {
@@ -256,6 +258,11 @@ func runDaemon(c *Context) int {
 	}
 	defer os.Remove(*sock)
 	log.Info("berthd up", "version", c.Version, "socket", *sock, "gpu", *card)
+	if *costsFile != "" {
+		costs := &switchCosts{path: *costsFile}
+		costs.refresh(cards, log)
+		go costs.follow(ctx, cards, log)
+	}
 	go stream.Run(ctx)
 	brokers := make([]claims.Broker, len(cards))
 	for i, cd := range cards {
@@ -331,6 +338,58 @@ func runDaemon(c *Context) int {
 		return c.fail(Systemf("serve: %v", err))
 	}
 	return ExitOK
+}
+
+// The gateway replaces the cost book after each measured switch. Read
+// it once for the node and share each immutable book across its cards.
+type switchCosts struct {
+	path   string
+	last   os.FileInfo
+	warned bool
+}
+
+func (s *switchCosts) follow(ctx context.Context, cards []*node.Card, log *slog.Logger) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			s.refresh(cards, log)
+		}
+	}
+}
+
+func (s *switchCosts) refresh(cards []*node.Card, log *slog.Logger) {
+	info, err := os.Stat(s.path)
+	if os.IsNotExist(err) {
+		if s.last == nil && !s.warned {
+			return
+		}
+		err = nil
+	}
+	if info != nil && s.last != nil && os.SameFile(s.last, info) &&
+		info.Size() == s.last.Size() && info.ModTime().Equal(s.last.ModTime()) {
+		return
+	}
+
+	var book *swapcost.Book
+	if info != nil {
+		book, err = swapcost.NewBook(s.path)
+	}
+	if err != nil {
+		// Keep trying after a read error, but warn only once until recovery.
+		if s.warned {
+			return
+		}
+		log.Warn("cannot read switch costs, serving without start estimates", "path", s.path, "err", err)
+		book, info = nil, nil
+	}
+	s.last, s.warned = info, err != nil
+	for _, card := range cards {
+		card.B.SetSwapCost(book)
+	}
 }
 
 // samplerLoop builds one status per tick, records it in the in-memory
