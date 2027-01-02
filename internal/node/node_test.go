@@ -406,3 +406,40 @@ func TestClaimsAndPriorityMergeAcrossCards(t *testing.T) {
 		t.Errorf("engines = %v, want %s", got, want)
 	}
 }
+
+// A failed first poll leaves no GPU row. The other card can still
+// serve, but a lease that names no card still goes to the first one.
+func TestMissingFirstReadingKeepsDefault(t *testing.T) {
+	n := twoCards(t)
+	p := &startingCard{}
+	c := n.cards[0]
+	c.B = broker.New(broker.Config{Card: c.Name, Events: n.Events, IDs: n.IDs,
+		Log: slog.New(slog.DiscardHandler)}, p, procs.Map{})
+	c.B.Tick(t.Context())
+	st := n.Status()
+	if !strings.Contains(st.ProbeErr, c.Name) {
+		t.Fatalf("node error %q, want %s", st.ProbeErr, c.Name)
+	}
+	if got := CardsOf(&st, ""); got != nil {
+		t.Errorf("default picked %v while %s has no reading", got, c.Name)
+	}
+	if v := View(&st, n.cards[1].Addr); v == nil || v.ProbeErr != "" {
+		t.Errorf("healthy card inherited the first card's error")
+	}
+
+	p.ready = true
+	c.B.Tick(t.Context())
+	st = n.Status()
+	if got := CardsOf(&st, ""); len(got) != 1 || got[0] != c.Name || st.ProbeErr != "" {
+		t.Fatalf("after recovery got %v and %q, want %s and no error", got, st.ProbeErr, c.Name)
+	}
+}
+
+type startingCard struct{ ready bool }
+
+func (p *startingCard) Read(context.Context) (gpu.Snapshot, error) {
+	if !p.ready {
+		return gpu.Snapshot{}, fmt.Errorf("device busy")
+	}
+	return gpu.Snapshot{At: time.Now(), Total: 24 * gib, Free: 24 * gib}, nil
+}

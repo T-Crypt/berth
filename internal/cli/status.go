@@ -424,7 +424,8 @@ func scheduledCards(st *proto.Status) int {
 			n++
 		}
 	}
-	return n
+	// A card without its first reading has no scheduled GPU row yet.
+	return max(n, len(st.CardOrder))
 }
 
 // age is a duration since the reading, rounded to the second.

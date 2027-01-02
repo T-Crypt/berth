@@ -23,6 +23,9 @@ has a matching GitHub release whose body comes from its section below.
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)
 - `berth stop --wait` reports a refused drain and exits 1 when the model keeps its lease.
+- The switchboard keeps card names and probe failures on the right GPU, including
+  before its first successful reading. It shows queued or loading requests, clears
+  completed drains and hides the stop action for a group pinned on another card.
 - `berth stop --wait` now waits for every card of a split model and reports the lease stuck if any share is stuck.
 - `berth stop` now stops a running engine that supports parking instead of leaving it in RAM.
 - A parked engine keeps its RAM accounting during a stop and can still be resumed if the

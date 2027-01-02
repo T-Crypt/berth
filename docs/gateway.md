@@ -396,8 +396,10 @@ curl -s http://127.0.0.1:9799/v1/berth/yield  -H "Authorization: Bearer $(berth 
 - **Switch** answers `202` once the start is under way, and starts the engine under a lease the same way a request
   would: the holder drains at its boundary first. It takes any engine with a `start` command; another is a `404`.
 - **Stop** answers `202` with the leases berthd asked to give the card back, the same drain as `berth stop`. A
-  pinned holder (a game, a render, `berth hold`) is a `409`: Berth never stops it from the network. An engine that is
-  not running under a lease is a `409` too, and berthd not answering is a `503`.
+  pinned holder (a game, a render, `berth hold`) is a `409`. Berth never stops it from the network. If any
+  lease matching the engine or group name is pinned, the board sets `stoppable` to `false` for that name,
+  even when another member runs on a different card. An engine without a lease is a `409` too, and
+  berthd not answering is a `503`.
 - **Load** answers `202` once llama-swap is asked for the model, by a `GET` of `/upstream/MODEL/health` on it:
   llama-swap has no load call, and any request there starts the model. It takes an engine of `type = "llama-swap"`
   and a model that engine lists; another engine is a `409` and an unlisted model a `404`. A second load of the same
@@ -412,6 +414,9 @@ model starting. Each engine also carries its `type`. `cards` lists every card th
 on the node (`card`, such as `gpu1`), its base URL on this gateway (`base`, `/cards/gpu1/v1`), `cordoned` when
 `berth cordon` closed it, and the holders on that card alone. Each engine names the cards its entry runs on
 (`cards`), so a board for several cards can put each engine under its card.
+
+A card reads `draining` while a holder parks. Once parked, the holder keeps its `parked` state and the card
+reads `held`, even when another engine starts beside it. A holder still giving the card back keeps it `draining`.
 
 ## Book the card from an agent
 
@@ -481,6 +486,10 @@ Otherwise the gateway takes the card that costs least to reach, in this order:
 4. a card a VM, a pinned lease (a game, a hold) or a cordon keeps, where the request waits.
 
 Two cards of the same rank go to the entry that comes first in `berth.toml`.
+
+If one card misses its first reading, the others can still start background engines. An engine
+without a `gpu` setting stays on the first configured card. A later card's model list and routes
+do not take it over. This needs both berthd and the gateway to know the configured card order.
 
 - A card the node does not have answers `404` with the node's cards.
 - A cordoned card ([Cordon a card](leasing.md#cordon-a-card)) still takes requests through its URL, and they wait

@@ -507,3 +507,33 @@ func TestGUIPlaneGuard(t *testing.T) {
 		t.Fatalf("a refused request took a lease: %+v", st.Leases)
 	}
 }
+
+// A model request starts the same engine as a switch from the board.
+// The engine does not answer its probe while it waits or loads.
+func TestGUIShowsARequestStart(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer backend.Close()
+	e := config.Engine{Name: "chat", Type: "llamacpp", URL: backend.URL, Start: []string{"server"}}
+	s := &started{stderr: &lockedBuf{}, waiters: 1, pos: &position{}}
+	g := &Gateway{Engines: []config.Engine{e}, running: map[string]*started{e.Name: s}}
+	st := &proto.Status{GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}}}
+	check := func(want string) {
+		t.Helper()
+		row := g.guiRows(t.Context(), st)[0]
+		if row.State != want {
+			t.Errorf("chat state = %q (%s), want %q", row.State, row.Message, want)
+		}
+	}
+	check("waiting")
+	st.Leases = []proto.Lease{{Card: "gpu0", Engine: e.Name, State: "active"}}
+	check("starting")
+	// Leaving after the grant does not stop a model loading.
+	s.grantAt = time.Now()
+	s.waiters = 0
+	check("starting")
+	// A failed probe on an engine that already answered is not a new start.
+	s.answered = true
+	check("offline")
+}
