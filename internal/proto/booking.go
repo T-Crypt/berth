@@ -86,6 +86,8 @@ func (b Booking) Check(now time.Time) error {
 		return fmt.Errorf("a priority booking names its priority: batch, interactive or foreground")
 	case b.Kind == BookDown && b.Priority != "":
 		return fmt.Errorf("downtime takes no priority")
+	case b.Kind == BookDown && b.Engine != "":
+		return fmt.Errorf("downtime takes no engine")
 	case b.Priority != "" && !slices.Contains(priorities, b.Priority):
 		return fmt.Errorf("priority %q: use batch, interactive or foreground", b.Priority)
 	case !b.End.After(b.Start):

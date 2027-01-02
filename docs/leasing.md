@@ -265,7 +265,9 @@ berth schedule cancel b4
 `--at` takes `now`, `22:00` (the next time the clock reads it), `tue 22:00`, `2026-11-14 22:00` or RFC 3339, on the
 node's clock. `--days 7` books the same hours on 7 days in a row, all of them or none. `--earliest` moves the
 booking to the first free hours at or after `--at`. `--engine` takes an engine or a group, such as `llama-swap`
-for every model it serves.
+for every model it serves. Downtime applies to the whole card. Leave out `--engine` and `--priority` for `--kind down`.
+If an older version saved downtime with an engine, cancel it and book it again without the engine. The old entry
+reserves the hours but does not stop new work.
 
 Two runs or downtimes on one card may not overlap, and neither may two priority changes for the same engine. A
 clash is refused with the booking it hits. A class set with `berth queue prio` wins over a booking, and a booking

@@ -83,6 +83,67 @@ func grant(t *testing.T, n *Node, cardKey, engine string) *broker.Lease {
 	return l
 }
 
+// An unrelated card is busy when we move a down booking from one
+// of a render's two cards to the other. At least one of the two is
+// down throughout. The render must wait for the cancellation.
+func TestMoveDowntimeBetweenRequiredCards(t *testing.T) {
+	n := twoCards(t)
+	pair := []*broker.Broker{n.cards[0].B, n.cards[1].B}
+	now := time.Now()
+	d := proto.Booking{ID: "b1", Kind: proto.BookDown, Card: "gpu0", Who: "operator", Start: now.Add(-time.Hour), End: now.Add(time.Hour)}
+	n.SetBookings([]proto.Booking{d})
+
+	// Pause a third broker under its lock while it logs an acquisition.
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	busy := broker.New(broker.Config{Card: "gpu2", Log: slog.New(slog.NewTextHandler(writer, nil))}, &card{index: 2, total: 24 * gib}, procs.Map{})
+	busy.Tick(t.Context())
+	n.cards = []*Card{n.cards[0], {Name: "gpu2", B: busy}, n.cards[1]}
+	go func() {
+		l, err := busy.Acquire(t.Context(), broker.Request{Engine: "chat", Priority: broker.Interactive}, nil)
+		if err == nil {
+			l.Release()
+		}
+	}()
+	if _, err := reader.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	waiting, finished := make(chan string, 8), make(chan error, 1)
+	go func() {
+		ls, err := broker.AcquireAll(t.Context(), pair, nil, broker.Request{Engine: "render", Priority: broker.Interactive}, func(s string) { waiting <- s })
+		for _, l := range ls {
+			l.Release()
+		}
+		finished <- err
+	}()
+	waitOn := func(card string) {
+		t.Helper()
+		for {
+			select {
+			case s := <-waiting:
+				if strings.Contains(s, card) && strings.Contains(s, "booking b1") {
+					return
+				}
+			case err := <-finished:
+				t.Fatalf("render finished before cancellation, want a wait on %s (err %v)", card, err)
+			}
+		}
+	}
+	waitOn("gpu0")
+	d.Card = "gpu1"
+	// Give the waiting render a chance to run during the move.
+	timer := time.AfterFunc(50*time.Millisecond, func() { _ = reader.Close() })
+	defer timer.Stop()
+	n.SetBookings([]proto.Booking{d})
+	waitOn("gpu1")
+	n.SetBookings(nil)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A request names its card by name or by PCI address in either form; no
 // card means the first, as every request meant on a one-card berthd.
 func TestCardIsFoundByNameOrAddress(t *testing.T) {

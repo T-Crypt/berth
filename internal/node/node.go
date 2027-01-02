@@ -597,7 +597,13 @@ func add(a, b proto.Counters) proto.Counters {
 // SetBookings hands every card the schedule; each keeps the bookings that
 // name it.
 func (n *Node) SetBookings(bs []proto.Booking) {
-	for _, c := range n.cards {
-		c.B.SetBookings(slices.DeleteFunc(slices.Clone(bs), func(x proto.Booking) bool { return x.Card != c.Name }))
+	groups := make(map[string][]proto.Booking)
+	for _, b := range bs {
+		groups[b.Card] = append(groups[b.Card], b)
 	}
+	byCard := make(map[*broker.Broker][]proto.Booking, len(n.cards))
+	for _, c := range n.cards {
+		byCard[c.B] = groups[c.Name]
+	}
+	broker.SetBookingsAll(byCard)
 }
