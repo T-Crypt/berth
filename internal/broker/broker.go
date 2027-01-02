@@ -1550,7 +1550,7 @@ func (b *Broker) setWait(w *lease, reason string) {
 }
 
 // budget is what a holder counts against the card: the card's ceiling if it
-// asked for the whole card (the baseline and reserve were never its to give),
+// asked for the whole card or machine (baseline and reserve aside),
 // else whichever is larger of what it asked for and what it
 // holds, less the memory a confirmed lend gave to a borrower.
 func (b *Broker) budget(l *lease) uint64 {
@@ -1563,7 +1563,7 @@ func (b *Broker) budget(l *lease) uint64 {
 		return l.used()
 	}
 	var held uint64
-	if l.needs == 0 {
+	if l.needs == 0 || l.wholeMachine {
 		held = b.ceiling()
 	} else {
 		held = max(l.needs, l.used())
@@ -1801,7 +1801,7 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 		}
 		return true, "", nil
 	}
-	exclusive := w.needs == 0 || b.snap.Total == 0
+	exclusive := w.wholeMachine || w.needs == 0 || b.snap.Total == 0
 
 	var blockers, pending, drainable, kept, warm []*lease
 	var keptWhy string
