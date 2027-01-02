@@ -18,6 +18,8 @@ has a matching GitHub release whose body comes from its section below.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
 - An engine with `whole_machine = true` now takes the card to itself even when it also sets `needs_mib`.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
+- A queue bump, priority change or manual switch now follows a multi-card request onto every
+  card, even while it is joining the queues. A request moved to the front can start immediately.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)
@@ -28,6 +30,9 @@ has a matching GitHub release whose body comes from its section below.
   runner refuses the drain.
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
+- ComfyUI workflows stay with their selected engine and keep a unique, retrievable job id
+  across retries. The gateway returns 503 on a failed enqueue and retries saving accepted prompt
+  ids before submitting more work. A busy card no longer holds up another card's queue.
 - `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt

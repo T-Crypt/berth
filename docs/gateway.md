@@ -243,6 +243,9 @@ LAN, at this port instead of ComfyUI's, and none of them can send work to a Comf
 The port serves only ComfyUI's routes: the gateway's `/v1/berth/switch` and the chat routes stay on
 the keyed port. Like the gateway, it listens on loopback only.
 
+With `on_busy = "queue"`, poll `GET /api/history/<berth id>` with the id returned by `POST /api/prompt`.
+It returns `{}` while the workflow waits and the result under the same id once it runs.
+
 ## OpenAI and Anthropic SDKs
 
 CI runs the official OpenAI and Anthropic Go SDKs against the gateway, with a fake engine behind it. The tests
@@ -602,10 +605,27 @@ start    = ["comfy", "--workspace", "/path/to/comfy", "launch", "--", "--port", 
 on_busy  = "queue"
 ```
 
-Once the card is free, the gateway starts ComfyUI and submits the queued jobs in the order they came. Poll
+When several ComfyUI engines are configured, the gateway checks the `on_busy` setting and card of the
+engine selected for the prompt. A hold on another engine's card does not queue this workflow.
+
+Once the card is free, the gateway starts ComfyUI and submits the queued jobs in the order they came.
+Each engine has its own `--ready` timeout for a pass over the queue. If one times out, its remaining jobs
+stay queued and the gateway continues with the other engines.
+If another request has already started the same engine, the gateway can use that active lease when the card
+is otherwise free and the engine does not park. The gateway checks the card before each submission. If the
+card changes hands, the remaining workflows stay queued until it is free again. Poll
 `GET /history/<berth id>`: it answers `{}` while the job waits and ComfyUI's entry, under the berth id, once it has
-run. The queue survives a gateway restart (`comfyui-queue.json` in the state directory). With the default,
-`on_busy = "wait"`, a `/prompt` waits under a lease like any other request.
+run. The queue survives a gateway restart (`comfyui-queue.json` in the state directory). Each workflow stays
+with the engine name it was queued for, even if the configuration is reordered. If that entry is removed, the
+workflow waits until a ComfyUI engine of that name has `on_busy = "queue"` again.
+
+If the gateway cannot
+read or save the queue, it answers `503` without a job id. Fix the file or its directory and retry the workflow.
+If ComfyUI already accepted a job but the gateway cannot save its prompt id, the gateway pauses submissions
+and retries the save on each queue check. Keep the gateway running while you restore storage. Restarting
+before the gateway logs `comfyui queue saved after retry` can run that workflow again.
+
+With the default, `on_busy = "wait"`, a `/prompt` waits under a lease like any other request.
 
 ## Open a stopped engine's web UI
 
