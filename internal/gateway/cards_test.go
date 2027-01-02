@@ -27,6 +27,11 @@ import (
 // 0000:09:00.0, sharing one event log and lease counter as berthd's do.
 func twoCards(t *testing.T) (string, *node.Node) {
 	t.Helper()
+	return twoCardsWithTree(t, procs.System{})
+}
+
+func twoCardsWithTree(t *testing.T, tree procs.Tree) (string, *node.Node) {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "berth.sock")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -35,7 +40,12 @@ func twoCards(t *testing.T) (string, *node.Node) {
 	var cards []*node.Card
 	for _, c := range []struct{ name, addr string }{{"gpu0", "0000:01:00.0"}, {"gpu1", "0000:09:00.0"}} {
 		b := broker.New(broker.Config{Card: c.name, Events: events, IDs: ids,
-			Poll: 20 * time.Millisecond, DefaultWait: 10 * time.Second, Log: log}, emptyCard{}, procs.System{})
+			Poll: 20 * time.Millisecond, DefaultWait: 10 * time.Second, Log: log,
+			// A tick on a busy test host must not evict the parked copy
+			// before the gateway chooses a card.
+			MemAvailable: func() uint64 { return 16 << 30 },
+			MemPressure:  func() float64 { return 0 },
+		}, emptyCard{}, tree)
 		go b.Run(ctx)
 		cards = append(cards, &node.Card{Name: c.name, Addr: c.addr, B: b})
 	}

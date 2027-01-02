@@ -26,6 +26,10 @@ import (
 // one a lease holds, and a held card before one a game has pinned. With
 // nothing to tell them apart, the first entry in berth.toml wins.
 func TestPlainRequestPicksTheCheapestCard(t *testing.T) {
+	// The placement decision needs a live parked lease even where the
+	// system cannot read a process start time.
+	pid := os.Getpid()
+	tree := procs.Fake{Starts: map[int]uint64{pid: 1}}
 	for _, c := range []struct {
 		name string
 		hold func(t *testing.T, gpu0, gpu1 *broker.Broker)
@@ -46,8 +50,7 @@ func TestPlainRequestPicksTheCheapestCard(t *testing.T) {
 			gpu0.Cordon(true)
 		}, "on-gpu1"},
 		{"qwen parked on gpu1", func(t *testing.T, _, gpu1 *broker.Broker) {
-			pid := os.Getpid()
-			l, err := gpu1.Reattach(broker.Request{Engine: "qwen-b", Parked: true}, pid, procs.System{}.StartTime(pid))
+			l, err := gpu1.Reattach(broker.Request{Engine: "qwen-b", Parked: true}, pid, tree.StartTime(pid))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,7 +58,7 @@ func TestPlainRequestPicksTheCheapestCard(t *testing.T) {
 		}, "on-gpu1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			sock, n := twoCards(t)
+			sock, n := twoCardsWithTree(t, tree)
 			if c.hold != nil {
 				c.hold(t, n.Cards()[0].B, n.Cards()[1].B)
 			}
