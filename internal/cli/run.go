@@ -269,8 +269,6 @@ func applyEngineEntry(c *Context, e *config.Engine, f engineFlags) {
 			notice("priority", "priority", e.Priority)
 		}
 		e.Priority = *prio
-	} else if e.Priority == "" {
-		e.Priority = *prio
 	}
 	if c.Changed("needs-mib") {
 		if len(e.NeedsMiB.Bytes()) > 0 && !slices.Equal(e.NeedsMiB, *needs) {

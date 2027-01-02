@@ -8,6 +8,7 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
 - The gateway test for queue position no longer races the lease timeout.
 
 ## [v0.8.1] - 2026-12-27
