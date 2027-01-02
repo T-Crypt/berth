@@ -168,6 +168,7 @@ func TestCheckRefusesBadBookings(t *testing.T) {
 	}{
 		{proto.Booking{Kind: "nap", Who: "a", Start: at(13, 0), End: at(14, 0)}, "use run, priority or down"},
 		{proto.Booking{Kind: proto.BookRun, Who: "a", Start: at(13, 0), End: at(14, 0)}, "names its engine"},
+		{proto.Booking{Kind: proto.BookDown, Who: "a", Engine: "e", Start: at(13, 0), End: at(14, 0)}, "downtime takes no engine"},
 		{proto.Booking{Kind: proto.BookDown, Who: "a", Start: at(10, 0), End: at(11, 0)}, "ends in the past"},
 		{proto.Booking{Kind: proto.BookDown, Who: "a", Start: at(13, 0), End: at(13, 0).AddDate(0, 0, 8)}, "at most"},
 		{proto.Booking{Kind: proto.BookPriority, Who: "a", Engine: "e", Start: at(13, 0), End: at(14, 0)}, "names its priority"},

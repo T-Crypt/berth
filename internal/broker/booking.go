@@ -14,7 +14,9 @@ package broker
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/proto"
@@ -23,9 +25,30 @@ import (
 // SetBookings replaces the card's schedule with bs, and schedules the queue
 // under it at once.
 func (b *Broker) SetBookings(bs []proto.Booking) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.bookings = slices.Clone(bs)
+	SetBookingsAll(map[*Broker][]proto.Booking{b: bs})
+}
+
+// SetBookingsAll changes the cards' schedules together. Moving downtime
+// from one card of a gang to another must not let the gang see both
+// cards free. Take the locks in the same card-name order as AcquireAll.
+func SetBookingsAll(byCard map[*Broker][]proto.Booking) {
+	cards := slices.SortedFunc(maps.Keys(byCard), func(a, b *Broker) int { return strings.Compare(a.cfg.Card, b.cfg.Card) })
+	for _, b := range cards {
+		b.mu.Lock()
+		if slices.Equal(b.bookings, byCard[b]) {
+			// Refresh the clock without holding an unrelated card through the move.
+			b.scheduleBookings()
+			b.mu.Unlock()
+			continue
+		}
+		defer b.mu.Unlock()
+		b.bookings = slices.Clone(byCard[b])
+		b.scheduleBookings()
+	}
+}
+
+// Called with b.mu held.
+func (b *Broker) scheduleBookings() {
 	now := b.now()
 	b.closeForDowntime(now)
 	b.schedule(now)
