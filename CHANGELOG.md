@@ -37,6 +37,14 @@ has a matching GitHub release whose body comes from its section below.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
 - The gateway test for queue position no longer races the lease timeout.
+- A request refused by `berth queue drop` or a training lock can no longer take the
+  card. A canceled wake stays parked until another request asks for it.
+- Dropping a queued wake, or refusing it for training, ends that gateway request.
+  A later wake of the same lease no longer sends the old request to the engine.
+- A gateway wake ends when the runner releases the lease or parks again. If the
+  runner was ready and refused the drain, the request can now continue.
+- A single-card request that times out or disconnects while Berth is sending a wait
+  notification no longer keeps its place in the queue or locks the card for training.
 
 ## [v0.8.1] - 2026-12-27
 
