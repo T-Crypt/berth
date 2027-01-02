@@ -112,7 +112,7 @@ func answers(name, addr, key string) bool {
 // active only when it is active on one of them (a claim with no cards, from
 // an older berthd, counts as on every card). What holds every card (a
 // passthrough, a probe error) stays. nil when st is nil or key names a card
-// st does not have.
+// twice or names one st does not have.
 func View(st *proto.Status, key string) *proto.Status {
 	if st == nil {
 		return nil
@@ -185,7 +185,7 @@ func inVM(gpus []proto.GPU) *proto.Passthrough {
 }
 
 // CardsOf is the names of the cards key picks in a node's status: "" is
-// the first card. nil when a name in key is no card in st.
+// the first card. As in Pick, an unknown or repeated card fails the list.
 func CardsOf(st *proto.Status, key string) []string {
 	var cards []proto.GPU
 	for _, g := range st.GPUs {
@@ -202,7 +202,7 @@ func CardsOf(st *proto.Status, key string) []string {
 	var out []string
 	for _, k := range strings.Split(key, ",") {
 		i := slices.IndexFunc(cards, func(g proto.GPU) bool { return answers(g.Card, g.Addr, k) })
-		if i < 0 {
+		if i < 0 || slices.Contains(out, cards[i].Card) {
 			return nil
 		}
 		out = append(out, cards[i].Card)

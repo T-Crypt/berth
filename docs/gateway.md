@@ -17,7 +17,8 @@
 `--headroom-mib`) or `no_start`. An engine that crashes on start isn't started again on
   every retry: for 15 s, doubling to 5 min, the gateway answers at once with the same cause,
   and `Retry-After` says when the next start is allowed. A start that answers clears it. A
-  model listed under `serves` by two engines fails `berth config check`.
+  model listed under `serves` by two engines on the same card fails `berth config check`. The check
+  counts the sysfs and `nvidia-smi` spellings of one PCI address as the same card.
 - **Queue position.** A `not_ready` start whose lease is still in line for the card says where it
   stands. `X-Berth-Queue-Position` is its place in line, 1 for next. `X-Berth-Start-Estimate:
   45; lower-bound` is the seconds berthd expects the start to take once the card frees. It counts
@@ -446,7 +447,8 @@ holder of the key can change any run; per-device ownership comes with device key
 On a node with several cards, each card has its own base URL on the gateway: `/cards/CARD/v1`, where `CARD` is
 the card's name on the node (`gpu1`) or its PCI address. A request through it only reaches engines whose entry
 runs on that card, and `GET /cards/CARD/v1/models` lists only their models. Chat, completions, embeddings and
-`/v1/berth/wait` take the prefix.
+`/v1/berth/wait` take the prefix. If a slow engine names a fallback, a request for one card can use it
+only when the fallback also runs on that card. Otherwise the request keeps waiting for the original engine.
 
 One model can be served on several cards, one engine entry per card, each on its own port:
 

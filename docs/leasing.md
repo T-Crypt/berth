@@ -376,6 +376,8 @@ berth run --as llama-70b --priority foreground --gpu gpu0,gpu1 \
   -- llama-server -m llama-70b-q4.gguf -ngl 99 --tensor-split 3,1 --port 8080
 ```
 
+- Each entry must name a different card. You can mix names and PCI addresses. If `gpu0` is at `0000:01:00.0`,
+  `gpu0,0000:01:00.0` names one card twice. Placement and lease requests both reject that list.
 - berthd grants both cards at once, or neither, so the model never loads onto one card while it waits for the other.
 - The engine starts with `CUDA_VISIBLE_DEVICES` set to the cards' UUIDs in the order `--gpu` names them. The first
   `--tensor-split` value goes to the first card named, the second to the second.

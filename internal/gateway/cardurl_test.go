@@ -87,3 +87,32 @@ func TestCardBaseURLPicksTheEngineOnThatCard(t *testing.T) {
 		t.Errorf("gpu1's models = %v, want [on-gpu1-only qwen]", ids)
 	}
 }
+
+// A slow primary on gpu1 cannot send a request for that card to gpu0.
+func TestCardURLKeepsFallbackOnThatCard(t *testing.T) {
+	sock, _ := twoCards(t)
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			time.Sleep(150 * time.Millisecond)
+			fmt.Fprint(w, `{"data":[{"id":"big"}]}`)
+			return
+		}
+		fmt.Fprint(w, "on gpu1")
+	}))
+	defer primary.Close()
+	fb, saw := fallbackSrv(t)
+	g := &Gateway{Socket: sock, Key: testKey, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Engines: []config.Engine{
+			{Name: "big", Type: "llamacpp", URL: primary.URL, GPU: "gpu1", Serves: []string{"big"},
+				Fallback: "small", FallbackModel: "cpu", FallbackAfter: config.Duration{Duration: 10 * time.Millisecond}},
+			{Name: "small", Type: "llamacpp", URL: fb.URL, GPU: "gpu0", Serves: []string{"cpu"}},
+		}}
+	gw := httptest.NewServer(g.Handler())
+	defer gw.Close()
+	resp := call(t, "POST", gw.URL+"/cards/gpu1/v1/chat/completions", `{"model":"big"}`)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || string(body) != "on gpu1" || saw() != "" {
+		t.Errorf("wanted gpu1, got %d %q, fallback saw %q, err %v", resp.StatusCode, body, saw(), err)
+	}
+}

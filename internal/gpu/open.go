@@ -135,25 +135,31 @@ func List(ctx context.Context, o Options) ([]Device, error) {
 func CheckCard(s string) error {
 	seen := map[string]bool{}
 	for _, c := range strings.Split(s, ",") {
-		if !cardName(c) {
+		key := CardKey(c)
+		if key == "" {
 			return fmt.Errorf("gpu %q must be a card name like gpu1 or a PCI address like 0000:41:00.0, or a comma list of them", s)
 		}
-		if seen[c] {
+		if seen[key] {
 			return fmt.Errorf("gpu %q names %s twice", s, c)
 		}
-		seen[c] = true
+		seen[key] = true
 	}
 	return nil
 }
 
-// cardName is whether s is one card's name on a node or its PCI address.
-func cardName(s string) bool {
+// CardKey returns a card name as written or a PCI address in sysfs form.
+// Only the node can tell whether a name and an address pick the same card.
+// An invalid key returns "".
+func CardKey(s string) string {
 	if strings.Contains(s, ":") {
-		return SysfsAddr(s) != ""
+		return SysfsAddr(s)
 	}
 	n, ok := strings.CutPrefix(s, "gpu")
 	_, err := strconv.Atoi(n)
-	return ok && err == nil && !strings.HasPrefix(n, "-") && !strings.HasPrefix(n, "+")
+	if !ok || err != nil || strings.HasPrefix(n, "-") || strings.HasPrefix(n, "+") {
+		return ""
+	}
+	return s
 }
 
 // UUID is an NVIDIA card's UUID (GPU-...), read by its PCI address. It is

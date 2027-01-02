@@ -39,6 +39,8 @@ has a matching GitHub release whose body comes from its section below.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
+- Berth rejects repeated GPUs even when a split lists the same card by name and PCI address.
+  A request for `/cards/CARD/v1` now stays on that card when it takes a fallback.
 - The gateway test for queue position no longer races the lease timeout.
 - A request refused by `berth queue drop` or a training lock can no longer take the
   card. A canceled wake stays parked until another request asks for it.
