@@ -11,6 +11,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/T-Crypt/berth/internal/gpu"
 	"github.com/T-Crypt/berth/internal/procs"
@@ -127,5 +128,57 @@ func TestStopRefusesAReleasedLease(t *testing.T) {
 	}
 	if _, err := b.Stop("a"); err == nil || !strings.Contains(err.Error(), "no running engine named a under a lease") {
 		t.Fatalf("stop err = %v, want the no-running-engine error", err)
+	}
+}
+
+// An operator asking the model to stop expects its process to exit. Even
+// a drain that started for a waiter must not turn that stop into a park.
+func TestStopDoesNotParkTheEngine(t *testing.T) {
+	for _, when := range []string{"active", "draining", "refused"} {
+		t.Run(when, func(t *testing.T) {
+			b, c, _ := parkSetup(t, parkTree(100, 101), 16*GiB, 0)
+			l := must(t, acquire(b, Request{Engine: "atlas", Group: "chat", Needs: 8 * GiB}))
+			l.Attach(100)
+			c.set(gpu.Proc{PID: 101, Name: "atlas", Used: 8 * GiB})
+			b.Tick(t.Context())
+
+			var next chan result
+			if when == "draining" {
+				next = acquire(b, Request{Engine: "next", Priority: Foreground, Needs: 20 * GiB})
+				drained(t, l)
+			}
+			if _, err := b.Stop("chat"); err != nil {
+				t.Fatal(err)
+			}
+			drained(t, l)
+			if when == "refused" {
+				l.DrainRefused("no readable slot boundary")
+				// A later scheduler drain can still park the same engine.
+				later := b.now().Add(drainRetryPause)
+				b.nowFn = func() time.Time { return later }
+				next = acquire(b, Request{Engine: "next", Priority: Foreground, Needs: 20 * GiB})
+				drained(t, l)
+				if ok, why := l.Park(); !ok {
+					t.Fatal(why)
+				}
+				l.Parked()
+			} else {
+				if ok, _ := l.Park(); ok {
+					t.Fatal("an explicit stop admitted a park")
+				}
+				if ev := event(t, b, proto.EvParkRefused); ev.Lease != l.ID() || !strings.Contains(ev.Detail, "berth stop") {
+					t.Fatalf("park refusal = %+v", ev)
+				}
+				if got := statusOf(t, b, "atlas").State; got != "draining" {
+					t.Fatalf("after stop = %s", got)
+				}
+				l.Release()
+			}
+			c.set()
+			b.Tick(t.Context())
+			if next != nil {
+				must(t, next).Release()
+			}
+		})
 	}
 }

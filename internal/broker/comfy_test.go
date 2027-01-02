@@ -169,3 +169,38 @@ func TestComfyPokeLogsFailure(t *testing.T) {
 		t.Fatalf("no warning for a failed /free; log:\n%s", logs.String())
 	}
 }
+
+// Two workers can put the same server above the unload threshold. On
+// drivers that overcount per process the card's own reading still wins.
+func TestComfySquatCountsAllWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		worker, used uint64
+		frees        int32
+	}{
+		{"two workers", 768 << 20, 0, 1},
+		{"driver cap", 2 * GiB, 512 << 20, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, frees := comfyStub(t)
+			dir := t.TempDir()
+			keepUpRun(t, dir)
+			tree := procs.Fake{Parents: map[int]int{101: 100, 102: 100}, Starts: map[int]uint64{100: 1, 101: 1, 102: 1}}
+			b, c := comfyCard(t, dir, []ComfyEngine{{Name: "comfyui", URL: srv.URL}}, tree)
+			c.used = tc.used
+			c.set(gpu.Proc{PID: 101, Used: tc.worker}, gpu.Proc{PID: 102, Used: tc.worker})
+			b.Tick(t.Context())
+			ch := acquire(b, Request{Engine: "chat", Wait: 500 * time.Millisecond})
+			if tc.frees > 0 {
+				pending(t, ch)
+				waitFrees(t, frees, 1)
+				c.set(gpu.Proc{PID: 101, Used: 256 << 20}, gpu.Proc{PID: 102, Used: 256 << 20})
+				b.Tick(t.Context())
+			}
+			must(t, ch)
+			if got := frees.Load(); got != tc.frees {
+				t.Fatalf("/free asks = %d, want %d", got, tc.frees)
+			}
+		})
+	}
+}
