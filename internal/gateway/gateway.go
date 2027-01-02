@@ -874,6 +874,11 @@ func liveWindow(url, model string, engines []proto.Engine) (int, string) {
 			continue
 		}
 		window := e.Window
+		// llama-swap reports the largest window of its ready children.
+		// Another model can have a different window or still be loading.
+		if e.Type == "llama-swap" && len(e.Models) > 0 {
+			window = 0
+		}
 		for _, m := range e.Models {
 			if m.Name == model && m.Window > 0 {
 				window = m.Window

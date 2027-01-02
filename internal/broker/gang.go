@@ -46,9 +46,33 @@ func (g *gang) poke() {
 	}
 }
 
-// commit grants every share if every one is at the head of its card's queue
-// and fits there now, and reports whether it did.
-func (g *gang) commit(now time.Time) bool {
+// shareFits rechecks the share's turn under all the cards' locks. As in
+// schedule, a waiter outside its window steps aside, and an aged waiter
+// that no drain can help lets a smaller request through.
+func (b *Broker) shareFits(l *lease, now time.Time) bool {
+	b.applyBookings(now)
+	b.ageWaiters(now)
+	b.sortQueueAt(now)
+	for _, w := range b.queue {
+		if !w.window.Contains(now) {
+			continue
+		}
+		if w != l && !w.aged {
+			return false
+		}
+		ok, _, victims := b.evaluate(w, now)
+		if w == l {
+			return ok && (!b.snap.APU || b.apuAdmissionWait() == "")
+		}
+		if ok || len(victims) > 0 {
+			return false
+		}
+	}
+	return false
+}
+
+// commit grants every share if each is next on its card and fits there now.
+func (g *gang) commit() bool {
 	for _, s := range g.shares {
 		s.b.mu.Lock()
 	}
@@ -57,17 +81,14 @@ func (g *gang) commit(now time.Time) bool {
 			g.shares[i].b.mu.Unlock()
 		}
 	}()
+	// A window or booking can change while we wait for the last lock.
+	now := g.shares[0].b.now()
 	for _, s := range g.shares {
 		b := s.b
 		if b.cardState != "" || b.observationWait(now) != "" || b.reattaching(now) > 0 {
 			return false
 		}
-		b.sortQueue()
-		if len(b.queue) == 0 || b.queue[0] != s.l {
-			return false
-		}
-		ok, _, _ := b.evaluate(s.l, now)
-		if !ok || (b.snap.APU && b.apuAdmissionWait() != "") {
+		if !b.shareFits(s.l, now) {
 			return false
 		}
 	}
@@ -176,7 +197,7 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 	for {
 		select {
 		case <-g.kick:
-			if g.commit(sorted[0].now()) {
+			if g.commit() {
 				out := make([]*Lease, len(cards))
 				for i, c := range cards {
 					for _, s := range g.shares {
