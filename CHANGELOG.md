@@ -27,6 +27,9 @@ has a matching GitHub release whose body comes from its section below.
   runner refuses the drain.
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
+- ComfyUI workflows stay with their selected engine and keep a unique, retrievable job id
+  across retries. The gateway returns 503 on a failed enqueue and retries saving accepted prompt
+  ids before submitting more work. A busy card no longer holds up another card's queue.
 - `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
