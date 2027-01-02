@@ -120,3 +120,46 @@ func TestTighterCeilingReplacesAnUnreadDrain(t *testing.T) {
 		t.Fatal("no ceiling arrived")
 	}
 }
+
+// A person can stop a pinned lease. A waiter cannot shorten the time
+// that stop gives a request to finish, even before the runner reads it.
+func TestHigherPriorityDoesNotTightenAPinnedStop(t *testing.T) {
+	for _, when := range []string{"unread", "read"} {
+		t.Run(when, func(t *testing.T) {
+			b, _, _ := setup(t, procs.Fake{Starts: map[int]uint64{101: 1}})
+			b.cfg.PreemptAfter = 2 * time.Minute
+			holder := must(t, acquire(b, Request{Engine: "chat", Priority: Interactive, Pinned: true}))
+			holder.Attach(101)
+			if _, err := b.Stop("chat"); err != nil {
+				t.Fatal(err)
+			}
+			checkStop := func() {
+				t.Helper()
+				select {
+				case d := <-holder.Drains():
+					if d.Reason != stopReason || d.MaxWait != 0 {
+						t.Errorf("pinned stop changed to %q with ceiling %s", d.Reason, d.MaxWait)
+					}
+				default:
+					t.Fatal("missing operator stop")
+				}
+			}
+			if when == "read" {
+				checkStop()
+			}
+			w := acquireW(b, Request{Engine: "image", Priority: Foreground})
+			firstReason(t, w)
+			if when == "unread" {
+				checkStop()
+			}
+			select {
+			case d := <-holder.Drains():
+				t.Errorf("pinned stop got a second drain with ceiling %s", d.MaxWait)
+			default:
+			}
+			holder.Release()
+			b.Tick(t.Context())
+			must(t, w.ch).Release()
+		})
+	}
+}

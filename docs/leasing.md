@@ -213,7 +213,8 @@
 - **`berth hold [--for 2h] [--reason game]`** takes the card for you. It is a pinned lease at
   the top priority, so nothing drains it, and it ends on Ctrl-C, after `--for`, or when the
   process dies. On a node with several cards it takes the first one. `--gpu gpu1` holds another
-  card, and `--gpu gpu0,gpu1` holds both under one lease.
+  card, and `--gpu gpu0,gpu1` holds both under one lease. If the connection to berthd closes
+  before the hold ends, `berth hold` reports the lost lease and exits with status 2.
 - **`berth run --pinned`** gives an app a lease that is never drained (it keeps the card until
   it exits).
 - A hold cannot free memory held by something outside Berth: that memory is still reported,

@@ -79,10 +79,10 @@ func runHold(c *Context) int {
 			continue
 		}
 		until := "until Ctrl-C"
-		var timer <-chan time.Time
 		if *dur > 0 {
 			until = "for " + dur.String()
-			timer = time.After(*dur)
+			timer := time.AfterFunc(*dur, stop)
+			defer timer.Stop()
 		}
 		held := "card"
 		if *card != "" {
@@ -92,9 +92,15 @@ func runHold(c *Context) int {
 		if m.Reason != "" {
 			fmt.Fprintf(c.Err, "berth: note: %s\n", m.Reason)
 		}
-		select {
-		case <-ctx.Done():
-		case <-timer:
+		// The connection is the lease. Both a signal and the timer
+		// cancel ctx and close it. An earlier disconnect loses the hold.
+		for {
+			if _, err := conn.Recv(); err != nil {
+				if ctx.Err() == nil {
+					return c.fail(Systemf("lost lease %s: berthd disconnected (%v)", m.Lease, err))
+				}
+				break
+			}
 		}
 		fmt.Fprintln(c.Err, "berth: hold released")
 		return 0

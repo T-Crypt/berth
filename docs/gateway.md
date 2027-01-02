@@ -666,10 +666,10 @@ engine's own bookmark still opens its wake page, and the Host rule below covers 
 
 <p align="center"><img src="https://raw.githubusercontent.com/T-Crypt/berth/main/assets/preview-wake.png" alt="The gateway's wake page for comfyui: comfyui is offline and the card is free, with a Launch comfyui button" width="560"></p>
 
-A start never runs two engines on the card at once. Berth drains the holder only at its boundary: llama-swap once its
-slots are idle (`drain_post`), ComfyUI once its queue is empty (`drain_comfyui`), and a server with no unload URL
-once its `/slots` show idle (`drain_slots`, below). A pinned holder (a game, a render, `berth hold`) is never stopped;
-the page says so and the start waits until it ends.
+When a start needs the card, Berth waits for llama-swap's slots to go idle (`drain_post`), ComfyUI's queue to empty
+(`drain_comfyui`), or a server with no unload URL to report idle `/slots` (`drain_slots`, below) before stopping it.
+Berth never preempts a pinned holder such as a game, a render or a `berth hold`. The page names that holder when a
+whole-card start waits for it, even if another engine shares the card.
 
 The wake page needs no API key: it can only start an engine you gave a `start` command. It listens on
 loopback and accepts only a loopback Host or a name in the gateway's `--allow-host` list, so a wake page you
