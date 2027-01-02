@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/T-Crypt/berth/internal/gpu"
@@ -1073,4 +1074,44 @@ func TestBadBoardFileStartsAtZero(t *testing.T) {
 	if c := b.Status().Counters; c.CollisionsAvoided != 0 || c.Since.IsZero() {
 		t.Fatalf("counters = %+v", c)
 	}
+}
+
+func TestTimeoutDuringWaitNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _, _ := setup(t, nil)
+		b.Cordon(true)
+		req := Request{Engine: "batch", Priority: Batch, Wait: time.Second}
+		notified := false
+		l, err := b.Acquire(t.Context(), req, func(string) {
+			notified = true
+			// The card becomes available after the timeout, with the
+			// server still writing the first wait notification.
+			time.Sleep(2 * req.Wait)
+			synctest.Wait()
+			b.Cordon(false)
+		})
+		if !notified || l != nil || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "gave up after 1s") {
+			t.Fatalf("expired request: lease=%v, err=%v", l, err)
+		}
+	})
+}
+
+func TestCanceledTrainingDuringWaitNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _, _ := setup(t, nil)
+		game := must(t, acquire(b, Request{Engine: "game", Priority: Hold, Pinned: true}))
+		defer game.Release()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		_, err := b.Acquire(ctx, Request{Engine: "training", Training: true}, func(string) {
+			cancel()
+			synctest.Wait()
+			if q := b.Status().Waiting; len(q) != 0 {
+				t.Errorf("canceled training still locks the card: %v", q)
+			}
+		})
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), context.Canceled.Error()) {
+			t.Fatalf("cancel: %v", err)
+		}
+	})
 }

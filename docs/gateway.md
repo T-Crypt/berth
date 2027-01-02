@@ -208,8 +208,10 @@ so stopping the gateway service does not stop the engines. They stay on the card
 and keep answering. `berth stop ENGINE` is how one is stopped on purpose, a parked or parking engine too. The daemon asks the engine's
 leases to give the card back through the normal stop ladder, as when another engine asks for it, and a
 lease frees only after a card read shows the engine's memory gone. `berth stop ENGINE --wait` follows
-the daemon's event log until the leases are freed (exit 0) or stuck (exit 2, pointing at `berth reclaim`
-for the stuck ones).
+the daemon's event log until each requested lease has an outcome. It waits for every card of
+a split model and reports each lease ID once. Exit 0 means all leases were freed. A runner that
+refuses a drain stays active or parked. Its lease appears in `refused` (exit 1). A stuck share takes
+precedence (exit 2, pointing at `berth reclaim` for the stuck leases).
 
 **Long waits and idle clients.** Cold starts take 12-85 s (table above), and minutes when the juggle
 guard holds a switch back: longer than many OpenAI clients wait before giving up. Streaming requests get the answer early: the gateway sends its SSE
@@ -240,6 +242,9 @@ the card from an engine of equal priority. Point clients, and anything that forw
 LAN, at this port instead of ComfyUI's, and none of them can send work to a ComfyUI that has no card.
 The port serves only ComfyUI's routes: the gateway's `/v1/berth/switch` and the chat routes stay on
 the keyed port. Like the gateway, it listens on loopback only.
+
+With `on_busy = "queue"`, poll `GET /api/history/<berth id>` with the id returned by `POST /api/prompt`.
+It returns `{}` while the workflow waits and the result under the same id once it runs.
 
 ## OpenAI and Anthropic SDKs
 
@@ -623,10 +628,27 @@ start    = ["comfy", "--workspace", "/path/to/comfy", "launch", "--", "--port", 
 on_busy  = "queue"
 ```
 
-Once the card is free, the gateway starts ComfyUI and submits the queued jobs in the order they came. Poll
+When several ComfyUI engines are configured, the gateway checks the `on_busy` setting and card of the
+engine selected for the prompt. A hold on another engine's card does not queue this workflow.
+
+Once the card is free, the gateway starts ComfyUI and submits the queued jobs in the order they came.
+Each engine has its own `--ready` timeout for a pass over the queue. If one times out, its remaining jobs
+stay queued and the gateway continues with the other engines.
+If another request has already started the same engine, the gateway can use that active lease when the card
+is otherwise free and the engine does not park. The gateway checks the card before each submission. If the
+card changes hands, the remaining workflows stay queued until it is free again. Poll
 `GET /history/<berth id>`: it answers `{}` while the job waits and ComfyUI's entry, under the berth id, once it has
-run. The queue survives a gateway restart (`comfyui-queue.json` in the state directory). With the default,
-`on_busy = "wait"`, a `/prompt` waits under a lease like any other request.
+run. The queue survives a gateway restart (`comfyui-queue.json` in the state directory). Each workflow stays
+with the engine name it was queued for, even if the configuration is reordered. If that entry is removed, the
+workflow waits until a ComfyUI engine of that name has `on_busy = "queue"` again.
+
+If the gateway cannot
+read or save the queue, it answers `503` without a job id. Fix the file or its directory and retry the workflow.
+If ComfyUI already accepted a job but the gateway cannot save its prompt id, the gateway pauses submissions
+and retries the save on each queue check. Keep the gateway running while you restore storage. Restarting
+before the gateway logs `comfyui queue saved after retry` can run that workflow again.
+
+With the default, `on_busy = "wait"`, a `/prompt` waits under a lease like any other request.
 
 ## Open a stopped engine's web UI
 
@@ -733,7 +755,9 @@ The default fail-open policy and native parking path remain unchanged.
 ## End a ComfyUI session
 
 `exit_comfyui_idle = true` (or `--exit-comfyui-idle`) releases a run after
-its first completed job. Existing history does not count as new work.
+its first completed job. Existing history does not count as new work. Deleting the newest
+record can reveal an older job. When its completion time is available, Berth checks that
+it belongs to this session. Without timestamps, Berth uses the change of job ID.
 `exit_comfyui_idle_after` (or `--exit-comfyui-idle-after`) also releases a
 session that receives no work; zero leaves that wait without a deadline.
 These options require `drain_comfyui` and cannot combine with `keep_comfyui_up`.
@@ -858,6 +882,10 @@ pressure  = 10         # PSI "some avg10" that stops one parked copy (default 10
   about no RAM, and a resume reloads the model from disk at the cost of a
   normal load. Strata refuses an unload while a request runs (409), so
   that park fails and the engine drains.
+- **Stopping a running engine.** `berth stop ENGINE` asks the wrapper to exit
+  after its job boundary, even if a waiter already asked it to drain. The
+  wrapper skips parking for this stop. If it refuses the drain and keeps
+  serving, a later scheduler drain can park the engine again.
 - **Eviction.** A parked copy is stopped, least recently parked first,
   when it passes its ttl, when the machine's available RAM falls under the
   floor, or one step at a time under memory pressure. Stopping a parked

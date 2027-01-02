@@ -447,3 +447,20 @@ func TestBackgroundSkipsAnOnlineRouter(t *testing.T) {
 		}
 	})
 }
+
+// Two ComfyUI engines can queue jobs on different cards. A new workflow
+// on one of them must not reset the other's turn.
+func TestDeferredCardsKeepEachEnginesTurn(t *testing.T) {
+	st := &proto.Status{GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}}}
+	g := &Gateway{Engines: []config.Engine{
+		{Name: "paint", Type: "comfyui", GPU: "gpu0", OnBusy: "queue"},
+		{Name: "ink", Type: "comfyui", GPU: "gpu1", OnBusy: "queue"},
+	}, deferred: &deferredBook{Jobs: []deferredJob{
+		{ID: "first", Engine: "paint"}, {ID: "second", Engine: "ink"},
+		{ID: "done", Engine: "ink", Prompt: "submitted"}, {ID: "last", Engine: "paint"},
+	}}}
+	got := g.deferredCards(st, false)
+	if len(got) != 2 || got["gpu0"] != "last" || got["gpu1"] != "second" {
+		t.Fatalf("pending jobs by card: %v", got)
+	}
+}

@@ -69,13 +69,17 @@ func backgroundUp(st *proto.Status, e *config.Engine) bool {
 // card has been free for its idle_after.
 func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 	var bg []*config.Engine
+	var queue bool
 	for i := range g.Engines {
-		if g.Engines[i].Background {
-			bg = append(bg, &g.Engines[i])
+		e := &g.Engines[i]
+		if e.Background {
+			bg = append(bg, e)
+		}
+		if queuesComfy(e) {
+			queue = true
 		}
 	}
-	q := g.queueingComfy()
-	if len(bg) == 0 && q == nil {
+	if len(bg) == 0 && !queue {
 		return
 	}
 	if every <= 0 {
@@ -89,7 +93,7 @@ func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 	// The first probe can take several polls before a lease exists.
 	// Track the physical cards, including aliases and partial overlaps.
 	starting := map[string]<-chan struct{}{}
-	var offered string // last request given a turn before background work
+	var offered map[string]string // last workflow offered on each card
 	for {
 		select {
 		case <-ctx.Done():
@@ -104,15 +108,15 @@ func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 			default:
 			}
 		}
-		st := g.nodeStatus()
-		var next string
-		var queued []string
 		busy := g.submitting.Load()
-		submit := q != nil && fit.CardFree(node.View(st, q.GPU))
-		// A submission can still be in flight while another of its
-		// cards is held. Don't start on the cards it still needs.
-		if st != nil && q != nil && (submit || busy) {
-			queued = node.CardsOf(st, q.GPU)
+		submit := queue
+		var st *proto.Status
+		var queued map[string]string
+		if len(bg) != 0 {
+			st = g.nodeStatus()
+			if st != nil && queue {
+				queued = g.deferredCards(st, busy)
+			}
 		}
 		now := time.Now()
 		// Share one reading per poll. ensure checks again before a launch.
@@ -150,16 +154,14 @@ func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 			// Give queued work on these cards one turn once the idle
 			// timer expires. A refused workflow stays queued but must
 			// not keep an idle engine out forever.
-			if slices.ContainsFunc(view.GPUs, func(c proto.GPU) bool { return slices.Contains(queued, c.Card) }) {
-				if busy {
-					continue
-				}
-				if id := g.lastDeferred(); id != "" && id != offered {
-					next = id
-					continue
-				}
-				offered = ""
-				submit = false // Start the background engine between attempts.
+			if slices.ContainsFunc(cards, func(card string) bool {
+				return queued[card] != "" && (busy || queued[card] != offered[card])
+			}) {
+				continue
+			}
+			if slices.ContainsFunc(cards, func(card string) bool { return queued[card] != "" }) {
+				submit = false // Start between attempts at the same workflow.
+				offered = nil
 			}
 			done := make(chan struct{})
 			for _, card := range cards {
@@ -180,9 +182,7 @@ func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 			delete(freeSince, started.GPU)
 		}
 		if submit && g.submitting.CompareAndSwap(false, true) {
-			if next != "" {
-				offered = next
-			}
+			offered = queued
 			go func() {
 				defer g.submitting.Store(false)
 				g.submitDeferred(ctx)
@@ -191,16 +191,30 @@ func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 	}
 }
 
-// lastDeferred returns the newest workflow still waiting. A job added
-// during submission needs a turn even if an earlier one was refused.
-func (g *Gateway) lastDeferred() string {
+// deferredCards names the newest pending job on each card. Keep all the
+// cards of a split engine reserved while a submission is in flight.
+func (g *Gateway) deferredCards(st *proto.Status, busy bool) map[string]string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	jobs := g.book().Jobs
-	for i := len(jobs) - 1; i >= 0; i-- {
-		if jobs[i].Prompt == "" {
-			return jobs[i].ID
+	book := g.book()
+	if book == nil {
+		return nil
+	}
+	var queued map[string]string
+	for _, job := range book.Jobs {
+		if job.Prompt != "" {
+			continue
+		}
+		e := g.engineByName(job.Engine)
+		if !queuesComfy(e) || (!busy && !fit.CardFree(node.View(st, e.GPU))) {
+			continue
+		}
+		if queued == nil {
+			queued = make(map[string]string)
+		}
+		for _, card := range node.CardsOf(st, e.GPU) {
+			queued[card] = job.ID
 		}
 	}
-	return ""
+	return queued
 }
