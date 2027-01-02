@@ -9,6 +9,7 @@
 package fit
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -28,7 +29,7 @@ const (
 	Resume              // parked in RAM: a resume puts it back
 	Free                // nothing holds, uses or waits for the card
 	Drain               // the holder is drained first
-	Blocked             // a VM, a cordon or a pinned lease keeps the card
+	Blocked             // out of reach or too small for this engine
 )
 
 var pathNames = [...]string{Running: "running", Resume: "resume", Free: "free", Drain: "drain", Blocked: "blocked"}
@@ -82,9 +83,29 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 			c.Why = "berthd did not report the card"
 		}
 	}
+	if c.Path == Free || c.Path == Drain {
+		if why := SizeBlock(v, e); why != "" {
+			c.Path, c.Why = Blocked, why
+		}
+	}
 	if c.Path == Blocked {
 		c.Start = contract.Duration{Source: contract.Unknown, Why: "the card is out of reach"}
 		return c
+	}
+	if c.Path == Free || c.Path == Drain {
+		for _, g := range v.GPUs {
+			// An APU needs room in its GTT pool even with free VRAM.
+			// A holder on this card can return that room on a drain.
+			if !g.APU || g.GTTTotal == 0 || g.GTTUsed < g.GTTTotal {
+				continue
+			}
+			if slices.ContainsFunc(v.Leases, func(l proto.Lease) bool { return l.Card == "" || l.Card == g.Card }) {
+				continue
+			}
+			c.Path, c.Why = Blocked, cmp.Or(g.Card, "the APU")+" has no free GTT capacity"
+			c.Start = contract.Duration{Source: contract.Unknown, Why: c.Why}
+			return c
+		}
 	}
 	for _, s := range contract.Build(e.Name, e, st, book).Switch {
 		if s.Tier == c.Tier {
@@ -92,6 +113,43 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 		}
 	}
 	return c
+}
+
+// SizeBlock reports a size the broker would refuse even on an empty card.
+// v is the view of the engine's cards, as for CardFree.
+// Free memory can change as holders drain. The ceiling is total minus the
+// reserve (zero on older statuses). Sizes follow gpu order, not status order.
+func SizeBlock(v *proto.Status, e *config.Engine) string {
+	needs := e.NeedsMiB.Bytes()
+	if v == nil || len(needs) == 0 {
+		return ""
+	}
+	var cards []string
+	if len(needs) > 1 {
+		cards = node.CardsOf(v, e.GPU)
+	}
+	for _, g := range v.GPUs {
+		need := needs[0]
+		if len(needs) > 1 {
+			i := slices.Index(cards, g.Card)
+			if i < 0 || i >= len(needs) {
+				continue
+			}
+			need = needs[i]
+		}
+		if need == 0 {
+			continue
+		}
+		name := cmp.Or(g.Card, "the card")
+		if g.APU {
+			return name + " requires an exclusive lease"
+		}
+		limit := g.Total - min(g.Total, g.Reserve)
+		if g.Total > 0 && need > limit {
+			return fmt.Sprintf("%s can give at most %d MiB, need %d MiB", name, limit>>20, need>>20)
+		}
+	}
+	return ""
 }
 
 // holders names what holds or waits for the card, for a drain's reason.

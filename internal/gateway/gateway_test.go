@@ -585,6 +585,35 @@ func guardGateway(t *testing.T, avail uint64, ok bool, needsRAMMiB uint64, marke
 	}
 }
 
+// Both cards are free, but only one replica fits above the host RAM
+// floor. An explicit card keeps the original choice and its refusal.
+func TestColdReplicaRespectsHostHeadroom(t *testing.T) {
+	socket := statusDaemon(t, proto.Status{GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}}})
+	available := uint64(4 << 30)
+	g := &Gateway{Socket: socket, HeadroomFloor: 2 << 30,
+		MemAvailable: func() (uint64, bool) { return available, true },
+		Engines: []config.Engine{
+			{Name: "large", GPU: "gpu0", URL: "http://large", Start: []string{"large"}, Serves: []string{"m"}, NeedsRAMMiB: 4096},
+			{Name: "small", GPU: "gpu1", URL: "http://small", Start: []string{"small"}, Serves: []string{"m"}, NeedsRAMMiB: 2048},
+		}}
+	check := func(card, want string) {
+		t.Helper()
+		got, ok := g.resolve(t.Context(), "m", card)
+		if !ok || got.engine == nil {
+			t.Fatalf("no configured target on %q", card)
+		}
+		if got.engine.Name != want {
+			t.Errorf("with %d GiB free on %q picked %s, want %s", available>>30, card, got.engine.Name, want)
+		}
+	}
+	check("", "small")
+	check("gpu0", "large")
+	available = 3 << 30
+	check("", "large") // neither fits, keep the first error
+	available = 6 << 30
+	check("", "large") // the first fits again
+}
+
 // A cold start that would leave the machine without its RAM floor is refused
 // before anything spawns: a 503 naming no_headroom, and the start command
 // never runs.

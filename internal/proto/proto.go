@@ -536,6 +536,7 @@ type GPU struct {
 	Total     uint64  `json:"total"`
 	Used      uint64  `json:"used"`
 	Free      uint64  `json:"free"`
+	Reserve   uint64  `json:"reserve,omitempty"` // bytes withheld from sized leases
 	Baseline  uint64  `json:"baseline"`
 	Age       float64 `json:"age_seconds"`
 	// UnobservedPIDs are same-user processes whose DRM fdinfo is inaccessible.

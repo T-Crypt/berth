@@ -97,6 +97,33 @@ func TestRankSplitEngineNeedsEveryCard(t *testing.T) {
 	})
 }
 
+// The split model needs the APU as well as gpu0. Empty reserved
+// VRAM cannot admit a lease when the driver's GTT pool is full.
+func TestRankWaitsForAPUGTT(t *testing.T) {
+	engines := []*config.Engine{
+		{Name: "split", GPU: "gpu0,gpu1", Start: []string{"serve"}},
+		{Name: "other", GPU: "gpu2", Start: []string{"serve"}},
+	}
+	st := &proto.Status{GPUs: []proto.GPU{
+		{Card: "gpu0", Scheduled: true, Total: 8 << 30, Free: 8 << 30},
+		{Card: "gpu1", Scheduled: true, APU: true, Total: 2 << 30, Free: 2 << 30, GTTTotal: 16 << 30, GTTUsed: 16 << 30},
+		{Card: "gpu2", Scheduled: true, Total: 8 << 30, Free: 8 << 30},
+	}}
+	ranked := Rank(st, engines, nil)
+	if ranked[0].Entry != engines[1] || ranked[1].Path != Blocked || ranked[1].Why != "gpu1 has no free GTT capacity" {
+		t.Errorf("full GTT: picked %s, second path %s", ranked[0].Engine, ranked[1].Path)
+	}
+	st.GPUs[1].GTTUsed--
+	if first := Rank(st, engines, nil)[0]; first.Entry != engines[0] || first.Path != Free {
+		t.Errorf("room in GTT: %+v", first)
+	}
+	st.GPUs[1].GTTUsed++
+	st.Leases = []proto.Lease{{Card: "gpu1", Engine: "batch", State: "active", GTTUsed: 16 << 30}}
+	if got := Rank(st, engines[:1], nil)[0]; got.Path != Drain {
+		t.Errorf("the lease can release its GTT: %+v", got)
+	}
+}
+
 // Paths rank running, resume, free, drain, blocked; engines on one path keep
 // berth.toml's order. Starts come from the switch book by tier, unknown
 // where it has no samples.
@@ -176,6 +203,53 @@ func TestOutOfReach(t *testing.T) {
 	} {
 		if got := OutOfReach(tc.st); got != tc.want {
 			t.Errorf("%s: OutOfReach = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An idle card can be too small even after every holder has left. Sizes
+// follow the engine's card list, which need not be in status order.
+func TestRankChecksCapacityPerCard(t *testing.T) {
+	st := &proto.Status{GPUs: []proto.GPU{
+		{Card: "gpu0", Scheduled: true, Total: 8 << 30},
+		{Card: "gpu1", Scheduled: true, Total: 24 << 30, Addr: "0000:09:00.0"},
+		{Card: "gpu2", Scheduled: true, APU: true, Total: 8 << 30},
+	}}
+	first := &config.Engine{Name: "small", GPU: "gpu0", NeedsMiB: config.MiBs{12288}}
+	second := &config.Engine{Name: "large", GPU: "gpu1", NeedsMiB: config.MiBs{12288}}
+	blocked := contract.Duration{Source: contract.Unknown, Why: "the card is out of reach"}
+	check(t, Rank(st, []*config.Engine{first, second}, nil), []got{
+		{"large", Free, "the card is free", swapcost.Cold, unknownCold},
+		{"small", Blocked, "gpu0 can give at most 8192 MiB, need 12288 MiB", swapcost.Cold, blocked},
+	})
+
+	for _, tc := range []struct {
+		gpu   string
+		needs config.MiBs
+		want  Path
+	}{
+		{"0000:09:00.0,gpu0", config.MiBs{18000, 8192}, Free},
+		{"gpu1,gpu0", config.MiBs{18000, 8193}, Blocked},
+		{"gpu1,gpu0", config.MiBs{9000}, Blocked},
+		{"gpu2", config.MiBs{1}, Blocked},
+		{"gpu2", nil, Free},
+	} {
+		e := &config.Engine{Name: "model", GPU: tc.gpu, NeedsMiB: tc.needs}
+		if got := Rank(st, []*config.Engine{e}, nil)[0]; got.Path != tc.want {
+			t.Errorf("%s needs %v: got %s (%s), want %s", tc.gpu, tc.needs, got.Path, got.Why, tc.want)
+		}
+	}
+}
+
+func TestRankRespectsTheReserve(t *testing.T) {
+	st := &proto.Status{GPUs: []proto.GPU{{Scheduled: true, Total: 8 << 30, Reserve: 1 << 30}}}
+	for _, tc := range []struct {
+		mib  uint64
+		want Path
+	}{{7168, Free}, {7169, Blocked}} {
+		e := &config.Engine{Name: "model", NeedsMiB: config.MiBs{tc.mib}}
+		if got := Rank(st, []*config.Engine{e}, nil)[0]; got.Path != tc.want {
+			t.Errorf("%d MiB: got %s (%s), want %s", tc.mib, got.Path, got.Why, tc.want)
 		}
 	}
 }

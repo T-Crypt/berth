@@ -505,8 +505,38 @@ func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool
 	}
 	// One engine per card serves the model: the cheapest path to a card
 	// wins, and berth.toml's order breaks a tie.
-	e := fit.Rank(st, serving, nil)[0].Entry
+	ranked := fit.Rank(st, serving, nil)
+	e := ranked[0].Entry
+	if card == "" && len(ranked) > 1 {
+		e = g.pickReplica(ranked)
+	}
 	return target{url: e.URL, engine: e}, true
+}
+
+// pickReplica skips cold starts that would leave too little host RAM.
+// Use one reading to compare them. ensure checks again before starting.
+// If none fits, preserve the original choice and its error.
+func (g *Gateway) pickReplica(ranked []fit.Candidate) *config.Engine {
+	first := ranked[0]
+	if first.Path != fit.Free && first.Path != fit.Drain || len(first.Entry.Start) == 0 || first.Entry.NeedsRAMMiB == 0 {
+		return first.Entry
+	}
+	avail, ok := g.memAvailable()
+	if !ok {
+		return first.Entry
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, c := range ranked {
+		if c.Path == fit.Blocked {
+			break
+		}
+		e := c.Entry
+		if g.running[c.Engine] != nil || len(e.Start) != 0 && decideGuard(avail, g.headroomFloor(), e.NeedsRAMMiB<<20).allow {
+			return e
+		}
+	}
+	return first.Entry
 }
 
 // notServed is the 404 for a model no engine serves, on card when one is
