@@ -67,6 +67,61 @@ func TestTrainingLocksOutTheWaitersAlreadyQueued(t *testing.T) {
 	granted(t, b, "train-a", train)
 }
 
+// A hold already waiting is refused like any other waiter. Even if its
+// wait callback has not returned, only the training can take the card.
+func TestTrainingRefusesAHoldStillReadingItsWait(t *testing.T) {
+	b, _, _ := setup(t, procs.Map{})
+	game := must(t, acquire(b, Request{Engine: "game", Priority: Hold, Pinned: true}))
+	var train *waitAcquire
+	_, err := b.Acquire(t.Context(), Request{Engine: "hold", Priority: Hold, Pinned: true}, func(string) {
+		if train != nil {
+			return
+		}
+		train = acquireW(b, Request{Engine: "train-a", Training: true})
+		firstReason(t, train)
+		game.Release()
+		if holds(b, "hold") || !holds(b, "train-a") {
+			t.Error("the earlier hold beat the training lock")
+		}
+	})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "locked for training by train-a") {
+		t.Fatalf("hold: %v, want the training refusal", err)
+	}
+	must(t, train.ch).Release()
+}
+
+// A training cancels a wake already in line. Its runner must stay
+// parked after the training exits until a client asks again.
+func TestTrainingRefusesQueuedResume(t *testing.T) {
+	b, c, _ := parkSetup(t, parkTree(100, 101), 16*GiB, 0)
+	l := warmLease(t, b, c, "vllm", 8*GiB, 100, 101)
+	game := must(t, acquire(b, Request{Engine: "game", Priority: Hold, Pinned: true}))
+	if err := b.Resume("vllm", false); err != nil {
+		t.Fatal(err)
+	}
+	train := acquireW(b, Request{Engine: "train-a", Training: true})
+	firstReason(t, train)
+	game.Release()
+	run := must(t, train.ch)
+	run.Release()
+	if st := b.Status(); len(st.Waiting) != 0 || len(st.Leases) != 1 || st.Leases[0].State != "parked" {
+		t.Fatalf("after training: leases %v waiting %v", st.Leases, st.Waiting)
+	}
+	select {
+	case <-l.Resumed():
+		t.Fatal("a refused wake was granted")
+	default:
+	}
+	if err := b.Resume("vllm", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-l.Resumed():
+	case <-time.After(time.Second):
+		t.Fatal("a fresh resume did not wake the parked engine")
+	}
+}
+
 // A training never drains a pinned holder (a game, the operator's hold): it
 // waits for it, and the card is locked for everything else meanwhile.
 func TestTrainingWaitsForAPinnedHolderAndLocksTheCard(t *testing.T) {

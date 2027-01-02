@@ -56,7 +56,7 @@ func (b *Broker) unparkLocked(engine, why string) []string {
 		if engine != "" && l.engine != engine && l.group != engine {
 			continue
 		}
-		b.evict(l, why)
+		b.evictNow(l, why)
 		ids = append(ids, l.id)
 	}
 	sort.Strings(ids)

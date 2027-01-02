@@ -4,8 +4,8 @@
 package cli
 
 // berth stop against a live daemon: the asked leases in the report, the
-// exit codes of the contract (0 done, 1 unknown engine, 2 daemon down or a
-// stuck lease under --wait), and the two --wait outcomes over the event
+// exit codes (0 done, 1 unknown engine or refused drain, 2 daemon down
+// or a stuck lease under --wait), and the --wait outcomes over the event
 // log. The goroutines standing in for the engine's wrapper take the drain
 // and hand the berth back, as the real wrapper does.
 
@@ -167,6 +167,53 @@ func TestStopWaitFollowsToFreed(t *testing.T) {
 	}
 }
 
+// A runner that refuses a drain keeps its active lease. There will be
+// no release event to finish that stop, and the same lease can be stopped
+// again later.
+func TestStopWaitReportsARefusedDrain(t *testing.T) {
+	isolate(t)
+	sock, b, c := startStopDaemon(t, time.Hour)
+	l := grantEngine(t, b, c, "ninfer")
+	type result struct {
+		code     int
+		out, err string
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, out, err := runCLI(t, "stop", "ninfer", "--wait", "--socket", sock)
+		done <- result{code, out, err}
+	}()
+	select {
+	case <-l.Drains():
+		l.DrainRefused("still serving a request")
+	case <-time.After(time.Second):
+		t.Fatal("the runner did not receive the stop")
+	}
+	select {
+	case got := <-done:
+		if got.code != ExitFail || !strings.Contains(got.out, "refused: "+l.ID()) || !strings.Contains(got.err, "drain refused") ||
+			!strings.Contains(got.err, l.ID()) || strings.Contains(got.err, "reclaim") {
+			t.Fatalf("refused stop = %+v", got)
+		}
+	case <-time.After(time.Second):
+		l.Release()
+		c.set()
+		<-done
+		t.Fatal("stop --wait kept waiting after the runner refused the drain")
+	}
+
+	// The first refusal is still in the event backlog.
+	go func() {
+		<-l.Drains()
+		l.Release()
+		c.set()
+	}()
+	code, out, errOut := runCLI(t, "stop", "ninfer", "--wait", "--socket", sock)
+	if code != ExitOK || !strings.Contains(out, "freed: "+l.ID()) || errOut != "" {
+		t.Fatalf("next stop = %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
 // The process keeps holding after the release: past the grace the lease is
 // stuck, --wait says so, and the exit code points the operator at reclaim.
 func TestStopWaitStuckExitsSystem(t *testing.T) {
@@ -188,5 +235,61 @@ func TestStopWaitStuckExitsSystem(t *testing.T) {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("stderr %q lacks %q", errOut, want)
 		}
+	}
+}
+
+// Both shares of a split have one ID. The first card frees, but the
+// second still sees the engine and reports the lease stuck.
+func TestStopWaitFollowsEveryCard(t *testing.T) {
+	isolate(t)
+	events, ids, seq, ledger := node.Shared()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var cards []*node.Card
+	var bs []*broker.Broker
+	probes := []*procCard{{}, {}}
+	for i, name := range []string{"gpu0", "gpu1"} {
+		b := broker.New(broker.Config{Card: name, Events: events, IDs: ids, Seq: seq, Ledger: ledger,
+			Poll: 10 * time.Millisecond, ReleaseGrace: 20 * time.Millisecond, Log: log}, probes[i], procs.Map{101: 100})
+		b.Tick(t.Context())
+		cards = append(cards, &node.Card{Name: name, B: b})
+		bs = append(bs, b)
+	}
+	n, err := node.New(events, ids, cards...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(t.TempDir(), "b.sock")
+	ln, err := server.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go server.Serve(ctx, ln, n, server.Extras{}, log)
+	ls, err := broker.AcquireAll(ctx, bs, nil, broker.Request{Engine: "llama"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range ls {
+		l.Attach(100)
+		probes[i].set(gpu.Proc{PID: 101, Name: "llama-server", Used: 8 << 30})
+		bs[i].Tick(ctx)
+	}
+	go func() {
+		for _, l := range ls {
+			select {
+			case <-l.Drains():
+				l.Release()
+			case <-ctx.Done():
+				return
+			}
+		}
+		probes[0].set()
+		bs[0].Tick(ctx)
+		bs[1].Run(ctx)
+	}()
+	code, out, errOut := runCLI(t, "stop", "llama", "--wait", "--socket", sock)
+	if code != ExitSystem || !strings.Contains(out, "stuck: "+ls[0].ID()) || strings.Contains(out, "freed:") {
+		t.Fatalf("stop returned %d with one card stuck: %q %q", code, out, errOut)
 	}
 }

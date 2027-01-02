@@ -258,6 +258,9 @@ type Msg struct {
 	// starting anything. On the OpYield reply to an end, it says the end
 	// queued a parked engine, whose lease.resumed is still to come.
 	Resume bool `json:"resume,omitempty"`
+	// WakeID ties a successful resume or yield end to its wake events.
+	// A parked lease can be queued, dropped and queued again under one lease ID.
+	WakeID uint64 `json:"wake_id,omitempty"`
 	// Lending (the OpLend / OpLent / OpLendFailed / OpReturn* ops). Needs
 	// carries the bytes to give on OpLend and what the engine gave on OpLent;
 	// Free is the card's driver free figure in MiB and GPU its PCI address,
@@ -297,6 +300,7 @@ type PairedDevice struct {
 // live in memory only (by design for now): a restart starts again at 1.
 type Event struct {
 	Seq    uint64    `json:"seq"`
+	WakeID uint64    `json:"wake_id,omitempty"` // the wake that resumed or was refused
 	At     time.Time `json:"at"`
 	Card   string    `json:"card,omitempty"` // the card it happened on
 	Kind   string    `json:"kind"`
