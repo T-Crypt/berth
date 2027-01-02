@@ -84,7 +84,7 @@ func (g *Gateway) apiYield(w http.ResponseWriter, r *http.Request) {
 	// A parked ComfyUI answers its queue the whole time, so only the wake
 	// says it holds the card again.
 	if m.Resume {
-		if err := g.waitForWake(r.Context(), e.Name, since); err != nil {
+		if err := g.waitForWake(r.Context(), e.Name, since, m.WakeID); err != nil {
 			g.startFailed(r.Context(), w, e.Name, e.Name, err, false)
 			return
 		}
