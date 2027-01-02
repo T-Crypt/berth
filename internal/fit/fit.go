@@ -28,7 +28,7 @@ const (
 	Resume              // parked in RAM: a resume puts it back
 	Free                // nothing holds, uses or waits for the card
 	Drain               // the holder is drained first
-	Blocked             // a VM, a cordon or a pinned lease keeps the card
+	Blocked             // the card or the engine is out of reach
 )
 
 var pathNames = [...]string{Running: "running", Resume: "resume", Free: "free", Drain: "drain", Blocked: "blocked"}
@@ -72,19 +72,38 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 		c.Path, c.Tier, c.Why = Running, swapcost.Hot, "already on the card"
 	case Parked(st, e.Name):
 		c.Path, c.Tier, c.Why = Resume, swapcost.Warm, "parked in RAM"
+		// The weights are warm, but a wake still needs the card.
+		if why := OutOfReach(v); why != "" {
+			c.Path, c.Why = Blocked, why
+		}
 	case CardFree(v):
 		c.Path, c.Why = Free, "the card is free"
-	case v != nil && OutOfReach(v) == "":
-		c.Path, c.Why = Drain, "drains "+holders(v)
 	default:
-		c.Path, c.Why = Blocked, OutOfReach(v)
-		if c.Why == "" {
-			c.Why = "berthd did not report the card"
+		if why := coldWait(v); why != "" {
+			c.Path, c.Why = Blocked, why
+		} else {
+			c.Path, c.Why = Drain, "drains "+holders(v)
 		}
+	}
+	if (c.Path == Free || c.Path == Drain) && offlineExternal(v, e) {
+		c.Path, c.Why = Blocked, "the engine is down and has no start command"
+		c.Start = contract.Duration{Source: contract.Unknown, Why: c.Why}
+		return c
 	}
 	if c.Path == Blocked {
 		c.Start = contract.Duration{Source: contract.Unknown, Why: "the card is out of reach"}
 		return c
+	}
+	// A free card can still leave a cold start waiting for its hours.
+	// Only trust the node's clock for the same configured window.
+	if (c.Path == Free || c.Path == Drain) && e.Window.Set() {
+		for _, hours := range v.Schedules {
+			if hours.Engine == e.Name && !hours.Open && hours.Window == e.Window.String() {
+				c.Path, c.Why = Blocked, "outside the engine's "+hours.Window+" window"
+				c.Start = contract.Duration{Source: contract.Unknown, Why: c.Why}
+				return c
+			}
+		}
 	}
 	for _, s := range contract.Build(e.Name, e, st, book).Switch {
 		if s.Tier == c.Tier {
@@ -92,6 +111,17 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 		}
 	}
 	return c
+}
+
+// An engine someone starts by hand can serve again on its next good
+// reading. A missing reading or one for an old URL tells us nothing.
+func offlineExternal(v *proto.Status, e *config.Engine) bool {
+	if len(e.Start) != 0 || e.URL == "" {
+		return false
+	}
+	return slices.ContainsFunc(v.Engines, func(r proto.Engine) bool {
+		return r.Name == e.Name && r.URL == e.URL && !r.Up
+	})
 }
 
 // holders names what holds or waits for the card, for a drain's reason.
@@ -155,17 +185,35 @@ func Leaving(st *proto.Status, name string) bool {
 // (Blender) holds memory no lease accounts for, and a start beside it is the
 // collision Berth exists to prevent.
 func CardFree(st *proto.Status) bool {
-	if st == nil || inVM(st) || st.ProbeErr != "" ||
-		len(st.Leases) > 0 || len(st.Waiting) > 0 || len(st.Squatters) > 0 || Cordoned(st) {
+	if st == nil || st.ProbeErr != "" ||
+		len(st.Leases) > 0 || len(st.Waiting) > 0 || len(st.Squatters) > 0 || coldWait(st) != "" {
 		return false
 	}
 	// Status lists every claim rule; only one matching right now is in use.
 	return !slices.ContainsFunc(st.Claims, func(c proto.Claim) bool { return c.Active })
 }
 
+// coldWait also checks whether the broker needs a fresh reading to
+// grant the lease. A running engine needs no new grant, and a temporary
+// wait does not by itself defer a ComfyUI prompt.
+func coldWait(st *proto.Status) string {
+	if st == nil {
+		return "berthd did not report the card"
+	}
+	if why := OutOfReach(st); why != "" {
+		return why
+	}
+	for _, g := range st.GPUs {
+		if g.Scheduled && g.ObservationWait != "" {
+			return g.ObservationWait
+		}
+	}
+	return ""
+}
+
 // OutOfReach says why nothing can start on the card now, "" when something
-// can: the card is in a VM, cordoned, or a pinned lease (a game, a hold, a
-// training) has it.
+// can: the card is in a VM, cordoned, down for a booking, or held by a
+// pinned lease (a game, a hold, a training).
 func OutOfReach(st *proto.Status) string {
 	if st == nil {
 		return ""
@@ -175,6 +223,9 @@ func OutOfReach(st *proto.Status) string {
 	}
 	if Cordoned(st) {
 		return "the card is cordoned"
+	}
+	if inDowntime(st) {
+		return "the card is down for a booking"
 	}
 	for _, l := range st.Leases {
 		if l.Pinned {
@@ -190,6 +241,12 @@ func inVM(st *proto.Status) bool {
 	return st.Passthrough != nil || slices.ContainsFunc(st.GPUs, func(g proto.GPU) bool {
 		return g.Scheduled && g.Passthrough != nil
 	})
+}
+
+// Read the broker's decision so replaying a status does not depend on
+// the local clock or include bookings for cards outside this view.
+func inDowntime(st *proto.Status) bool {
+	return st != nil && slices.ContainsFunc(st.GPUs, func(g proto.GPU) bool { return g.Scheduled && g.Downtime })
 }
 
 // Cordoned is whether a scheduled card in the status is cordoned.

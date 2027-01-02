@@ -16,8 +16,9 @@
   memory it asked for), `no_headroom` (a cold start would leave the machine short of RAM,
 `--headroom-mib`) or `no_start`. An engine that crashes on start isn't started again on
   every retry: for 15 s, doubling to 5 min, the gateway answers at once with the same cause,
-  and `Retry-After` says when the next start is allowed. A start that answers clears it. A
-  model listed under `serves` by two engines fails `berth config check`.
+  and `Retry-After` says when the next start is allowed. A start that answers clears it.
+  If the same model is configured on different cards, a later request without a card
+  prefix can start another replica during that cooldown.
 - **Queue position.** A `not_ready` start whose lease is still in line for the card says where it
   stands. `X-Berth-Queue-Position` is its place in line, 1 for next. `X-Berth-Start-Estimate:
   45; lower-bound` is the seconds berthd expects the start to take once the card frees. It counts
@@ -467,15 +468,35 @@ A client that works on gpu1 sets its base URL to `http://127.0.0.1:9799/cards/gp
 `berth config check` still refuses two entries that serve one model on the same card, or where either names no
 card.
 
+When the node reports an engine outside its configured `window`, `berth fit` and the gateway
+rank that cold start as blocked. A replica that can start now takes precedence. A request
+naming a card still waits for the window there. If the node has no reading for the matching
+window, the usual card order applies.
+
 A request without the prefix picks the card itself. An engine that is up and lists the model answers first.
 Otherwise the gateway takes the card that costs least to reach, in this order:
 
 1. the card where the model's engine is parked in RAM;
 2. a free card: no lease, waiter, stowaway or active claim, and not in a VM;
 3. a card whose holder drains the usual way;
-4. a card a VM, a pinned lease (a game, a hold) or a cordon keeps, where the request waits.
+4. a card blocked by a VM, a pinned lease (a game, a hold), a cordon or scheduled downtime, where the request waits.
 
-Two cards of the same rank go to the entry that comes first in `berth.toml`.
+A down booking on any card an engine needs blocks a new start or wake. The gateway and `berth fit` use the
+status from berthd. Older daemons omit the downtime flag, so upgrade berthd as well for this check.
+
+A parked copy stays in the last group while a VM, a pinned lease or a cordon blocks the wake.
+When berthd reports a model's engine down and the gateway has no command to start it, that cold
+replica ranks as blocked. A fresh reading that the engine is up puts it back in contention. A missing
+reading keeps the usual card order.
+
+For a cold start, a card is also blocked while berthd needs a fresh GPU reading before it can
+grant a lease. This applies to every card the engine needs. A probe error alone may still let
+the broker grant from its lease table. An older berthd omits this information.
+
+Two cards of the same rank go to the entry that comes first in `berth.toml`. During a startup
+cooldown the gateway skips that cold start if another replica has a start command and a free
+or drainable card. The request that saw the crash still gets the error. A later request with
+a specific card URL keeps its selection. `berth fit` cannot see the gateway's local cooldowns.
 
 - A card the node does not have answers `404` with the node's cards.
 - A cordoned card ([Cordon a card](leasing.md#cordon-a-card)) still takes requests through its URL, and they wait

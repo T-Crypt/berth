@@ -732,6 +732,43 @@ func TestCrashedStartSaysWhyAndCoolsDown(t *testing.T) {
 	}
 }
 
+// The first failure belongs to the request that encountered it. While
+// that engine cools down, an ordinary retry can use another card.
+func TestRetryUsesAnotherReplicaDuringCooldown(t *testing.T) {
+	sock, n := twoCards(t)
+	until(t, "both cards", func() bool { return len(n.Status().GPUs) == 2 })
+	a, b := freeAddr(t), freeAddr(t)
+	for a == b {
+		b = freeAddr(t)
+	}
+	g := &Gateway{Socket: sock, Ready: 5 * time.Second, Key: testKey, Log: slogDiscard(),
+		Engines: []config.Engine{
+			{Name: "first", GPU: "gpu0", URL: "http://" + a, Serves: []string{"orchard"}, Start: []string{"sh", "-c", "echo unable to load weights >&2; exit 1"}},
+			{Name: "second", GPU: "gpu1", URL: "http://" + b, Serves: []string{"orchard"}, Start: []string{"env", "BERTH_GW_ENGINE=" + b + ",orchard", os.Args[0]}},
+		}}
+	gw := httptest.NewServer(g.Handler())
+	defer gw.Close()
+	wait := func(prefix string) (int, string) {
+		resp := call(t, "GET", gw.URL+prefix+"/v1/berth/wait?model=orchard", "")
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	if code, body := wait(""); code != 503 || !strings.Contains(body, "unable to load weights") {
+		t.Fatalf("first request: %d %s", code, body)
+	}
+	until(t, "failed engine to let go", func() bool { return len(n.Status().Leases) == 0 })
+	if code, body := wait("/cards/gpu0"); code != 503 || !strings.Contains(body, "next is allowed") {
+		t.Fatalf("explicit retry: %d %s", code, body)
+	}
+	if code, body := wait(""); code != 200 || !strings.Contains(body, `"ready":true`) {
+		t.Fatalf("ordinary retry: %d %s", code, body)
+	}
+	if ls := n.Status().Leases; len(ls) != 1 || ls[0].Engine != "second" || ls[0].Card != "gpu1" {
+		t.Fatalf("wrong replica: %+v", ls)
+	}
+}
+
 func TestCooldownDoublesToItsCap(t *testing.T) {
 	for n, want := range map[int]time.Duration{1: 15 * time.Second, 2: 30 * time.Second, 3: time.Minute, 6: 5 * time.Minute, 40: 5 * time.Minute} {
 		if got := cooldown(n); got != want {
