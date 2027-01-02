@@ -10,9 +10,9 @@
   unload URL), then SIGTERM to the process group, then SIGKILL, each after a grace period.
 - **A refused drain keeps the engine.** With `--fail-closed`, a drain whose slot boundary answers
   late, or not at all yet (the engine is still starting), waits and reads again. A boundary that
-  stays unsafe refuses the drain: the lease returns to `active`, `berth events` records
-  `lease.drain_refused`, and berthd asks again after 30 s. One refused drain never keeps the card
-  for good.
+  stays unsafe causes the runner to refuse the drain. A running engine stays active. A parked
+  engine stays in RAM and can still be resumed. `berth events` records `lease.drain_refused`.
+  Automatic retries wait 30 s. A person can ask again immediately.
 - **Measured release.** Berth grants the next engine only after the driver shows the old
   holder's processes gone, since an exited process can still hold memory.
 - **Stuck releases are caught.** A released lease whose memory never frees turns
@@ -138,10 +138,12 @@
   - **A batch.** A minimum turn is a fixed time; a batch lasts as long as the work. Before an
     agent or a script queues many jobs on one engine, `berth batch comfyui` (or
     `POST /v1/berth/batch`) keeps the card on it until it has had no job running or queued for
-    the grace (`--grace 30s`), or until `--max` (4h) runs out. While it lasts, no waiter but a
-    hold drains the engine, so a chat turn between two images waits for the batch instead of
-    costing both engines a reload. If the engine is the one waiting, it takes the card as a
-    switch does. Waiters read "next in line: comfyui runs a batch; it keeps the card until it
+    the grace (`--grace 30s`), or until `--max` (4h) runs out. If the engine holds or waits
+    for the card, a poll started at or after the grace must confirm the queue is still idle.
+    While the batch lasts, no waiter but a hold drains the engine, so a chat turn between
+    two images waits for the batch instead of costing both engines a reload.
+    If the engine is the one waiting, it takes the card as a switch does.
+    Waiters read "next in line: comfyui runs a batch; it keeps the card until it
     has been idle 30s", and the event log has `batch.started` and `batch.ended`. A single job
     with no batch hands the card back and forth as before. `berth batch comfyui --end` ends it
     now; a berthd restart ends it too.

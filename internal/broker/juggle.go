@@ -34,12 +34,26 @@ const (
 	usageDays           = 7
 )
 
-// verdict is one decided juggle: the loser's engine does not drain the
-// winning lease at equal priority until the verdict expires.
-type verdict struct {
+// A losing engine can have several winners on a shared card. A retry
+// respects each verdict until it expires or the winning lease leaves.
+type lossID struct {
+	loser  string // engine or group
 	winner string // lease id
-	until  time.Time
-	why    string
+}
+
+type verdict struct {
+	until time.Time
+	why   string
+}
+
+// A waiter that lost keeps waiting even after the retry window expires.
+type losses map[string]string // winning lease id -> reason
+
+func (l *lease) rememberLoss(id, why string) {
+	if l.lostTo == nil {
+		l.lostTo = make(losses)
+	}
+	l.lostTo[id] = why
 }
 
 // key is what the order and the usage hours are kept by: the lease's group
@@ -85,20 +99,28 @@ func orderIndex(order []string, k string) int {
 	return len(order) // unlisted engines rank after every listed one
 }
 
-// keeps decides an equal-priority waiter w against holder h: true means h
-// keeps the card and w waits, with the reason w is told.
-func (b *Broker) keeps(h, w *lease, now time.Time) (bool, string) {
+// A ranking is provisional until the broker knows which holders must
+// give way. A model can fit beside a busy peer after draining a third one.
+type juggle struct {
+	winner, loser *lease
+	detail        string
+	rank          string // empty for an earlier verdict the waiter would inherit
+}
+
+// keeps compares an equal-priority waiter w with holder h. The decision
+// only counts if h actually gives way or prevents w from taking the card.
+func (b *Broker) keeps(h, w *lease, now time.Time, choices map[*lease]juggle) (bool, string) {
 	if w.switched {
 		return false, "" // a person's switch is the last switch: it wins
 	}
 	if _, bt := b.batchOf(w); bt != nil {
 		return false, "" // a batch asked for the card on purpose, as a switch does
 	}
-	if w.lostTo == h.id {
-		return true, w.lostWhy
+	if why, ok := w.lostTo[h.id]; ok {
+		return true, why
 	}
-	if v, ok := b.verdicts[w.key()]; ok && v.winner == h.id && now.Before(v.until) {
-		w.lostTo, w.lostWhy = h.id, v.why
+	if v, ok := b.verdicts[lossID{loser: w.key(), winner: h.id}]; ok && now.Before(v.until) {
+		choices[h] = juggle{winner: h, loser: w, detail: v.why}
 		return true, v.why
 	}
 	win := b.juggleWindow()
@@ -111,10 +133,8 @@ func (b *Broker) keeps(h, w *lease, now time.Time) (bool, string) {
 		// that is still loading reads as neither).
 		return true, fmt.Sprintf("%s was switched to by hand %s ago", h.key(), now.Sub(h.granted).Round(time.Second))
 	}
-	if b.cfg.Busy != nil {
-		if busy, known := b.cfg.Busy(h.key()); known && !busy {
-			return false, "" // the holder is idle: handing over costs nobody a request
-		}
+	if busy, known := b.holderBusy(h); known && !busy {
+		return false, "" // the holder is idle: handing over costs nobody a request
 	}
 	if h.key() == w.key() {
 		// Two leases of one engine (or one llama-swap group) with the
@@ -125,29 +145,51 @@ func (b *Broker) keeps(h, w *lease, now time.Time) (bool, string) {
 	wins, why := b.outranks(w.key(), h.key(), now)
 	if wins {
 		msg := fmt.Sprintf("juggle: %s takes the card from %s (%s)", w.key(), h.key(), why)
-		b.verdicts[h.key()] = verdict{winner: w.id, until: now.Add(win), why: msg}
-		b.counters.JugglesStopped++
-		b.log.Info("juggle", "winner", w.id, "loser", h.id, "why", why)
-		b.emit(proto.Event{Kind: proto.EvJuggle, Lease: w.id, Engine: w.engine, Detail: msg})
+		choices[h] = juggle{winner: w, loser: h, detail: msg, rank: why}
 		return false, ""
 	}
 	msg := fmt.Sprintf("juggle: %s keeps the card over %s (%s)", h.key(), w.key(), why)
-	b.verdicts[w.key()] = verdict{winner: h.id, until: now.Add(win), why: msg}
-	w.lostTo, w.lostWhy = h.id, msg
-	b.counters.JugglesStopped++
-	b.log.Info("juggle", "winner", h.id, "loser", w.id, "why", why)
-	b.emit(proto.Event{Kind: proto.EvJuggle, Lease: h.id, Engine: h.engine, Detail: msg})
+	choices[h] = juggle{winner: h, loser: w, detail: msg, rank: why}
 	return true, msg
+}
+
+// Record only the contests that determined which engines give way.
+func (b *Broker) recordJuggles(w *lease, now time.Time, choices map[*lease]juggle, selected []*lease) {
+	for _, h := range selected {
+		j, ok := choices[h]
+		if !ok {
+			continue
+		}
+		if j.loser == w {
+			w.rememberLoss(j.winner.id, j.detail)
+		}
+		if j.rank == "" {
+			continue // the earlier verdict already has a count and an expiry
+		}
+		key := lossID{loser: j.loser.key(), winner: j.winner.id}
+		b.verdicts[key] = verdict{until: now.Add(b.juggleWindow()), why: j.detail}
+		b.counters.JugglesStopped++
+		b.log.Info("juggle", "winner", j.winner.id, "loser", j.loser.id, "why", j.rank)
+		b.emit(proto.Event{Kind: proto.EvJuggle, Lease: j.winner.id, Engine: j.winner.engine, Detail: j.detail})
+	}
 }
 
 // pruneVerdicts drops verdicts that expired or whose winner is gone.
 func (b *Broker) pruneVerdicts(now time.Time) {
-	for k, v := range b.verdicts {
-		_, held := b.leases[v.winner]
-		queued := slices.ContainsFunc(b.queue, func(l *lease) bool { return l.id == v.winner })
-		if !now.Before(v.until) || (!held && !queued) {
-			delete(b.verdicts, k)
+	for _, w := range b.queue {
+		for id := range w.lostTo {
+			if _, held := b.leases[id]; !held {
+				delete(w.lostTo, id)
+			}
 		}
+	}
+	for k, v := range b.verdicts {
+		if now.Before(v.until) {
+			if _, held := b.leases[k.winner]; held || slices.ContainsFunc(b.queue, func(l *lease) bool { return l.id == k.winner }) {
+				continue
+			}
+		}
+		delete(b.verdicts, k)
 	}
 }
 

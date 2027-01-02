@@ -34,8 +34,29 @@ type share struct {
 }
 
 type gang struct {
-	shares []share // in card-name order
+	// cards is complete before the first share is visible. A queue
+	// override can arrive while shares is still growing.
+	cards  []*Broker // in card-name order
+	shares []share   // queued in the same order
 	kick   chan struct{}
+}
+
+// switchTo reaches one queued lease, including any cards it has yet to
+// join. Lock in grant order and check for a grant or withdrawal in the gap.
+func (g *gang) switchTo(engine string) error {
+	for _, b := range g.cards {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+	}
+	for _, s := range g.shares {
+		if !slices.Contains(s.b.queue, s.l) {
+			return notFound(engine + " has no queued lease")
+		}
+	}
+	for _, s := range g.shares {
+		s.b.switchWaiter(s.l)
+	}
+	return nil
 }
 
 // poke tells the gang a share fits. Called with that share's b.mu held, so
@@ -159,7 +180,7 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 	}
 	id := fmt.Sprintf("%s-%d", r.Engine, sorted[0].cfg.IDs.Add(1))
 	arrived := sorted[0].cfg.Seq.Add(1)
-	g := &gang{kick: make(chan struct{}, 1)}
+	g := &gang{cards: sorted, kick: make(chan struct{}, 1)}
 	waits := make(chan string, 8)
 	locked := make(chan string, len(sorted))
 	done := make(chan struct{})
@@ -168,6 +189,12 @@ func AcquireAll(ctx context.Context, cards []*Broker, needs []uint64, r Request,
 		b.mu.Lock()
 		l := newLease(id, per[b], b.now())
 		l.arrivedN, l.gang = arrived, g
+		if len(g.shares) > 0 {
+			// An override takes every card lock, including this one.
+			// Join with the same operator order as the first share.
+			l.takeOrder(g.shares[0].l)
+			l.switched = g.shares[0].l.switched
+		}
 		b.queue = append(b.queue, l)
 		b.log.Info("acquire", "lease", l.id, "engine", l.engine, "priority", l.prio, "needs_mib", l.needs>>20, "cards", len(sorted))
 		b.emit(proto.Event{Kind: proto.EvRequested, Lease: l.id, Engine: l.engine, Bytes: l.needs, Detail: l.prio.String()})
