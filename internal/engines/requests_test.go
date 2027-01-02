@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,5 +176,133 @@ func TestRequestIDsSurviveALlamaSwapRestart(t *testing.T) {
 	if len(got) != 2 || got[0].ID != fmt.Sprintf("llama-swap/232@%d", before.Unix()) ||
 		got[1].ID != fmt.Sprintf("llama-swap/232@%d", after.Unix()) || got[1].Model != "NInfer-Qwen3.8-27B" {
 		t.Fatalf("requests = %+v, want both 232s as two rows", got)
+	}
+}
+
+// llama-swap restarts its counter at one and reports whole seconds.
+// Re-reading a page must count each distinct capture just once.
+func TestRequestIDsSurviveASameSecondRestart(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	captures := []string{"first", "first", "second", "second", "", "first"}
+	var page atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"data":[{"id":1,"timestamp":%q,"capture_id":%q,"model":"chat","resp_status_code":200}]}`,
+			now.Format(time.RFC3339), captures[page.Load()])
+	}))
+	defer srv.Close()
+
+	w := &Watcher{}
+	for i := range captures {
+		page.Store(int32(i))
+		if err := w.activity(t.Context(), "swap", srv.URL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := w.Requests(time.Time{})
+	base := fmt.Sprintf("swap/1@%d", now.Unix())
+	if len(got) != 2 || got[0].ID != base || got[1].ID != base+".2" {
+		t.Fatalf("got %d rows, want two distinct requests with the original ID first: %+v", len(got), got)
+	}
+}
+
+// The activity API returns the newest page by default. A burst can
+// replace every request on it between two five-second polls.
+func TestActivityCatchesUpAfterABurst(t *testing.T) {
+	stamp := time.Now().UTC().Truncate(time.Second)
+	var completed, reads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		n := int(completed.Load())
+		limit := 25
+		if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil {
+			limit = v
+		}
+		if v, err := strconv.Atoi(r.URL.Query().Get("max_id")); err == nil {
+			n = min(n, v)
+		}
+		fmt.Fprintf(w, `{"total_pages":%d,"data":[`, (n+limit-1)/limit)
+		for i := n; i > max(0, n-limit); i-- {
+			if i < n {
+				fmt.Fprint(w, ",")
+			}
+			fmt.Fprintf(w, `{"id":%d,"timestamp":%q,"model":"local","tokens":{"output_tokens":12}}`, i, stamp.Format(time.RFC3339))
+		}
+		fmt.Fprint(w, `]}`)
+	}))
+	defer srv.Close()
+
+	w := &Watcher{}
+	for _, n := range []int32{1, 58, 58} {
+		completed.Store(n)
+		if err := w.activity(t.Context(), "swap", srv.URL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(w.Requests(time.Time{})); n != 58 {
+		t.Fatalf("recorded %d of 58 completed requests", n)
+	}
+	if n := reads.Load(); n != 4 {
+		t.Fatalf("got %d activity reads, want one per poll plus one for the gap", n)
+	}
+}
+
+// llama-swap sends the newest request first. A stable time sort cannot
+// distinguish requests completed in the same whole second.
+func TestActivityKeepsTheLatestRequestFirst(t *testing.T) {
+	stamp := time.Now().UTC().Truncate(time.Second)
+	row := func(id int, model string) string {
+		return fmt.Sprintf(`{"id":%d,"timestamp":%q,"model":%q}`, id, stamp.Format(time.RFC3339), model)
+	}
+	first, middle, last := row(99, "first"), row(100, "middle"), row(101, "last")
+	for _, data := range []string{last + "," + middle + "," + first, first + "," + middle + "," + last} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":[%s]}`, data)
+		}))
+		defer srv.Close()
+		w := &Watcher{}
+		if err := w.activity(t.Context(), "swap", srv.URL); err != nil {
+			t.Fatal(err)
+		}
+		log := w.Requests(time.Time{})
+		recent := w.Insights(stamp.Add(time.Second)).Recent
+		if len(log) != 3 || len(recent) != 3 || log[0].Model != "first" || log[2].Model != "last" || recent[0].Model != "last" || recent[2].Model != "first" {
+			t.Fatalf("tied requests out of order: log=%+v recent=%+v", log, recent)
+		}
+	}
+}
+
+// llama-swap v269 began reporting the whole prompt, including cache hits.
+// The same request from an older llama.cpp log has only the fresh tokens
+// in input_tokens, even after the activity database is upgraded.
+func TestLlamaSwapCountsCachedInputOnce(t *testing.T) {
+	now := time.Now()
+	body := fmt.Sprintf(`{"data":[
+ {"id":1,"timestamp":%[1]q,"model":"old","task":"chat","tokens":{"input_tokens":80,"cache_tokens":40,"prompt_per_second":2000}},
+ {"id":2,"timestamp":%[1]q,"model":"local","route":"local","tokens":{"input_tokens":120,"cache_tokens":40,"prompt_per_second":2000}},
+ {"id":3,"timestamp":%[1]q,"model":"peer","route":"peer","tokens":{"input_tokens":40,"cache_tokens":40,"prompt_per_second":2000}}
+]}`, now.Format(time.RFC3339))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	w := &Watcher{}
+	if err := w.activity(t.Context(), "swap", srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	rows := w.Requests(time.Time{})
+	if len(rows) != 3 {
+		t.Fatalf("requests = %v", rows)
+	}
+	for _, q := range rows {
+		prompt, ms := 120.0, 40.0
+		if q.Model == "peer" {
+			prompt, ms = 40, 0
+		}
+		if q.Prompt != prompt || q.Cache != 40 || q.PrefillMS != ms {
+			t.Errorf("%s: prompt %v, cache %v, prefill %v ms, want %v, 40, %v ms", q.Model, q.Prompt, q.Cache, q.PrefillMS, prompt, ms)
+		}
+	}
+	if h := w.Insights(now).Ledger[0]; h.Fresh != 160 || h.Cached != 120 {
+		t.Errorf("hour = %+v, want 160 fresh and 120 cached", h)
 	}
 }
