@@ -25,10 +25,10 @@ func (b *Broker) closeWindows(now time.Time) {
 			continue
 		}
 		why := fmt.Sprintf("its window %s closed", l.window)
-		switch l.state {
-		case active:
+		switch {
+		case l.state == active:
 			b.drain(l, why, 0)
-		case parked:
+		case l.stillParked():
 			b.evict(l, why)
 		}
 	}

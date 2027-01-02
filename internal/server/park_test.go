@@ -52,6 +52,11 @@ func (c *parkCard) Read(context.Context) (gpu.Snapshot, error) {
 
 func parkDaemon(t *testing.T, card gpu.Probe) (string, *broker.Broker) {
 	t.Helper()
+	return parkDaemonWithTree(t, card, procs.System{})
+}
+
+func parkDaemonWithTree(t *testing.T, card gpu.Probe, tree procs.Tree) (string, *broker.Broker) {
+	t.Helper()
 	// A short directory: Windows rejects a Unix socket path near the
 	// 108-byte sun_path limit, and t.TempDir() puts the test name in it.
 	dir, err := os.MkdirTemp("", "berth")
@@ -66,7 +71,8 @@ func parkDaemon(t *testing.T, card gpu.Probe) (string, *broker.Broker) {
 		// Socket-handshake tests own their RAM budget and pressure readings.
 		MemAvailable: func() uint64 { return 16 << 30 },
 		MemPressure:  func() float64 { return 0 },
-	}, card, procs.System{})
+		OOMScoreAdj:  func(int, int) (int, error) { return 0, nil },
+	}, card, tree)
 	ln, err := server.Listen(sock)
 	if err != nil {
 		t.Fatal(err)

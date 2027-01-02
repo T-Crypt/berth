@@ -46,7 +46,7 @@ func runResume(c *Context) int {
 		return c.fail(Systemf("berthd unreachable on %s: %v", *sock, err))
 	}
 	defer raw.Close()
-	if err := conn.Send(proto.Msg{Op: proto.OpResume, Engine: engine}); err != nil {
+	if err := conn.Send(proto.Msg{Op: proto.OpResume, Engine: engine, CheckAdmission: true}); err != nil {
 		return c.fail(Systemf("berthd on %s: %v", *sock, err))
 	}
 	m, err := conn.Recv()

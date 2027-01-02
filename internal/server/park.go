@@ -9,21 +9,27 @@ package server
 // grant lands.
 
 import (
+	"errors"
 	"log/slog"
 
+	"github.com/T-Crypt/berth/internal/broker"
 	"github.com/T-Crypt/berth/internal/node"
 	"github.com/T-Crypt/berth/internal/proto"
 )
 
 func resume(conn *proto.Conn, log *slog.Logger, req proto.Msg, n *node.Node) {
-	wakeID, err := n.ResumeWithID(req.Engine, req.Switched)
+	ask := n.ResumeWithID
+	if !req.CheckAdmission {
+		ask = n.ResumeLegacy
+	}
+	wakeID, err := ask(req.Engine, req.Switched)
 	switch {
 	case err == nil:
 		reply(conn, log, proto.Msg{Op: proto.OpGranted, Engine: req.Engine, WakeID: wakeID, Reason: "queued at its own priority"})
 	case req.Engine == "":
 		reply(conn, log, proto.Msg{Op: proto.OpRefused, Reason: "engine name is required"})
 	default:
-		reply(conn, log, proto.Msg{Op: proto.OpRefused, Reason: err.Error()})
+		reply(conn, log, proto.Msg{Op: proto.OpRefused, Parked: errors.Is(err, broker.ErrRefused), Reason: err.Error()})
 	}
 }
 

@@ -50,7 +50,7 @@ func (b *Broker) ParkOff() bool {
 func (b *Broker) unparkLocked(engine, why string) []string {
 	ids := []string{}
 	for _, l := range b.leases {
-		if l.state != parked && l.state != parking {
+		if !l.stillParked() && l.state != parking {
 			continue
 		}
 		if engine != "" && l.engine != engine && l.group != engine {

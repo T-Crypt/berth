@@ -31,7 +31,7 @@ func (b *Broker) Stop(engine string) ([]string, error) {
 	defer b.mu.Unlock()
 	var ids []string
 	for _, l := range b.leases {
-		if l.pid == 0 || (l.state != active && l.state != draining && l.state != parking && l.state != parked) {
+		if l.pid == 0 || (l.state != active && l.state != draining && l.state != parking && !l.stillParked()) {
 			continue
 		}
 		if l.engine != engine && l.group != engine {
@@ -40,7 +40,7 @@ func (b *Broker) Stop(engine string) ([]string, error) {
 		if l.state != draining {
 			// A parked or parking engine is stopped too: its run hears the
 			// drain once its park call ends and stops the engine.
-			l.beginDrain()
+			b.markDraining(l)
 		}
 		// The runner may already have the scheduler's reason. Remember
 		// the stop on the lease in case it asks to park at the boundary.

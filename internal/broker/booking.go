@@ -108,10 +108,10 @@ func (b *Broker) closeForDowntime(now time.Time) {
 		if l.prio == Hold || l.training {
 			continue
 		}
-		switch l.state {
-		case active:
+		switch {
+		case l.state == active:
 			b.drain(l, downWhy(d), 0)
-		case parked:
+		case l.stillParked():
 			b.evict(l, downWhy(d))
 		}
 	}

@@ -45,7 +45,7 @@ func (g *Gateway) resume(ctx context.Context, e *config.Engine, switched bool) e
 		return err
 	}
 	defer raw.Close()
-	if err := conn.Send(proto.Msg{Op: proto.OpResume, Engine: e.Name, Switched: switched}); err != nil {
+	if err := conn.Send(proto.Msg{Op: proto.OpResume, Engine: e.Name, Switched: switched, CheckAdmission: true}); err != nil {
 		return err
 	}
 	m, err := conn.Recv()
@@ -53,6 +53,8 @@ func (g *Gateway) resume(ctx context.Context, e *config.Engine, switched bool) e
 		return err
 	}
 	switch {
+	case m.Op == proto.OpRefused && m.Parked:
+		return &startError{code: "no_berth", msg: m.Reason}
 	case m.Op == proto.OpRefused:
 		return errNotParked
 	case m.Op != proto.OpGranted:
