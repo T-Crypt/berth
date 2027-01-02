@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/T-Crypt/berth/internal/config"
+	"github.com/T-Crypt/berth/internal/proto"
 )
 
 // cardEngine is an engine that serves qwen plus a model of its own, and
@@ -85,5 +86,41 @@ func TestCardBaseURLPicksTheEngineOnThatCard(t *testing.T) {
 	}
 	if !slices.Equal(ids, []string{"on-gpu1-only", "qwen"}) {
 		t.Errorf("gpu1's models = %v, want [on-gpu1-only qwen]", ids)
+	}
+}
+
+// A router can report a child ready until its last busy slot finishes.
+// Prefer a ready replica whose lease is staying on its card.
+func TestPreferAnActiveSwapChild(t *testing.T) {
+	west, east := cardEngine(t, "west"), cardEngine(t, "east")
+	for _, phase := range []string{"active", "draining", "parking", "releasing", "parked"} {
+		t.Run(phase, func(t *testing.T) {
+			st := proto.Status{
+				GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+				Engines: []proto.Engine{
+					{Name: "west", URL: west.URL, Type: "llama-swap", Up: true, Models: []proto.Model{{Name: "qwen", State: "ready"}}},
+					{Name: "east", URL: east.URL, Type: "llama-swap", Up: true, Models: []proto.Model{{Name: "qwen", State: "ready"}}},
+				},
+				Leases: []proto.Lease{
+					{Card: "gpu0", Group: "west", Engine: "qwen", State: phase},
+					{Card: "gpu1", Group: "east", Engine: "qwen", State: "active"},
+				},
+			}
+			g := &Gateway{Socket: statusDaemon(t, st), Engines: []config.Engine{
+				{Name: "west", URL: west.URL, GPU: "gpu0", Type: "llama-swap"},
+				{Name: "east", URL: east.URL, GPU: "gpu1", Type: "llama-swap"},
+			}}
+			want := east.URL
+			if phase == "active" {
+				want = west.URL
+			}
+			got, ok := g.resolve(t.Context(), "qwen", "")
+			if !ok || !got.live || got.url != want {
+				t.Errorf("chose %q with west %s, want %q", got.url, phase, want)
+			}
+			if pinned, ok := g.resolve(t.Context(), "qwen", "gpu0"); !ok || pinned.url != west.URL {
+				t.Error("explicit west request lost its catalog")
+			}
+		})
 	}
 }

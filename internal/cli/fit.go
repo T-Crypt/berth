@@ -121,30 +121,31 @@ func runFit(c *Context) int {
 	if err != nil {
 		book = nil
 	}
-	ranked := fit.Rank(st, cands, book)
+	model := name
+	// An exact engine name asks about its whole group, even when it is
+	// also a model alias. A gateway request always names a model.
+	if len(cands) == 1 && cands[0].Name == name {
+		model = ""
+	}
+	ranked := fit.RankModel(st, model, cands, book)
 	return c.Write(fitView{doc: fitDoc{Name: name, Pick: ranked[0], Candidates: ranked}, explain: *explain, offline: offline}, nil)
 }
 
-// listedBy is a model no berth.toml engine names or serves, the way the
-// gateway resolves it: an engine that is up, not parked, and lists it on its
-// /v1/models. llama-swap lists every model it can load and starts the model
-// under the model's own lease, on the lister's card.
+// listedBy ranks a model known only through live catalogs. Use the
+// gateway's choice of router, then rank the child's own lease on its
+// card. An explicit engine or configured model is handled earlier.
 func listedBy(ctx context.Context, st *proto.Status, cfg config.Config, name string) []*config.Engine {
-	if st == nil {
+	// The configured cards disambiguate a child leased on several routers.
+	g := gateway.Gateway{Client: &http.Client{Timeout: 3 * time.Second}, Engines: cfg.Engine}
+	e := g.ListedEngine(ctx, st, name, "")
+	if e == nil {
 		return nil
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
-	for _, e := range st.Engines {
-		if !e.Up || fit.Parked(st, e.Name) || !slices.Contains(gateway.ListModels(ctx, client, e.URL), name) {
-			continue
-		}
-		m := &config.Engine{Name: name}
-		if i := slices.IndexFunc(cfg.Engine, func(c config.Engine) bool { return c.Name == e.Name }); i >= 0 {
-			m.GPU = cfg.Engine[i].GPU
-		}
-		return []*config.Engine{m}
+	m := &config.Engine{Name: name}
+	if i := slices.IndexFunc(cfg.Engine, func(c config.Engine) bool { return c.Name == e.Name }); i >= 0 {
+		m.GPU = cfg.Engine[i].GPU
 	}
-	return nil
+	return []*config.Engine{m}
 }
 
 // fitCandidates is the engines a name means: the [[engine]] of that name, else

@@ -103,7 +103,9 @@ type Gateway struct {
 	submitting atomic.Bool         // a submit of the queued ComfyUI jobs is running
 	running    map[string]*started // engines this gateway started, by name
 	failed     map[string]*failure // engines whose last start died before answering
-	lists      map[string]cached   // engine URL -> its /v1/models, briefly cached
+	lists      map[string]cached   // peer model lists
+	catalogs   map[string]*cached  // engine URL -> list for this run
+	listSeq    uint64              // order of engine list reads, under mu
 	wakes      map[string]*wake    // the wake page's last start, by engine name
 	loads      map[loadKey]bool    // the models a load from the switchboard is under way for
 
@@ -209,6 +211,7 @@ func decideGuard(avail, floor, estimate uint64) guardDecision {
 type cached struct {
 	at     time.Time
 	models []string
+	seq    uint64
 }
 
 func (g *Gateway) client() *http.Client {
@@ -360,9 +363,26 @@ func (g *Gateway) engineAuth(entry *config.Engine, r *http.Request) {
 	}
 }
 
+// engineStatus forgets a list when the node sees that engine go down.
+// A new run can serve different models at the same URL before the old
+// list expires. Other engines keep their cached lists.
+func (g *Gateway) engineStatus() *proto.Status {
+	st := g.nodeStatus()
+	if st != nil {
+		g.mu.Lock()
+		for _, e := range st.Engines {
+			if !e.Up {
+				delete(g.catalogs, e.URL)
+			}
+		}
+		g.mu.Unlock()
+	}
+	return st
+}
+
 // live is every engine the node reads that is up, configured or discovered.
 func (g *Gateway) live() []proto.Engine {
-	if st := g.nodeStatus(); st != nil {
+	if st := g.engineStatus(); st != nil {
 		return st.Engines
 	}
 	return nil
@@ -390,21 +410,33 @@ func (g *Gateway) nodeStatus() *proto.Status {
 // what lets them answer for a cold model themselves.
 func (g *Gateway) listed(ctx context.Context, base string) []string {
 	g.mu.Lock()
-	if c, ok := g.lists[base]; ok && time.Since(c.at) < 30*time.Second {
+	c := g.catalogs[base]
+	if c == nil {
+		if g.catalogs == nil {
+			g.catalogs = map[string]*cached{}
+		}
+		c = &cached{}
+		g.catalogs[base] = c
+	} else if time.Since(c.at) < 30*time.Second {
+		models := c.models
 		g.mu.Unlock()
-		return c.models
+		return models
 	}
+	// Concurrent reads can straddle a model reload. Only a newer
+	// successful lookup may replace the list, even if it finishes first.
+	g.listSeq++
+	seq := g.listSeq
 	g.mu.Unlock()
 	out := ListModels(ctx, g.client(), base)
-	if out == nil {
-		return nil
+	if out != nil {
+		// If the engine went down during the read, c has been
+		// detached and this reply cannot overwrite the new list.
+		g.mu.Lock()
+		if seq > c.seq {
+			*c = cached{at: time.Now(), models: out, seq: seq}
+		}
+		g.mu.Unlock()
 	}
-	g.mu.Lock()
-	if g.lists == nil {
-		g.lists = map[string]cached{}
-	}
-	g.lists[base] = cached{time.Now(), out}
-	g.mu.Unlock()
 	return out
 }
 
@@ -425,7 +457,8 @@ func ListModels(ctx context.Context, c *http.Client, base string) []string {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&r) != nil {
+	// Only an array is a model list. An empty array is still cacheable.
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&r) != nil || r.Data == nil {
 		return nil
 	}
 	out := make([]string, 0, len(r.Data))
@@ -475,24 +508,86 @@ func (g *Gateway) engineOn(st *proto.Status, name, card string) bool {
 	return e != nil && st != nil && slices.Contains(node.CardsOf(st, e.GPU), card)
 }
 
-// resolve finds the engine for model, on card when one is named: an engine
-// that is up and lists it first (it loads the model itself, under its own
-// leases), else a configured engine that serves it and can be started.
-func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool) {
-	st := g.nodeStatus()
-	for _, e := range g.live() {
-		// A parked engine answers its list with the weights in RAM; the
-		// resume, not the list, says when it may be proxied.
+// liveOn returns the engines whose lists can supply a route on card.
+// A parked engine can still list its weights in RAM, and an engine giving
+// the card back may still answer until it stops. Use the same status for
+// the engines and their leases when listing models and resolving requests.
+func (g *Gateway) liveOn(st *proto.Status, card string) []*proto.Engine {
+	if st == nil {
+		return nil
+	}
+	live := make([]*proto.Engine, 0, len(st.Engines))
+	for i := range st.Engines {
+		e := &st.Engines[i]
 		if e.Up && g.engineOn(st, e.Name, card) && !fit.Parked(st, e.Name) && !fit.Leaving(st, e.Name) {
-			t := target{url: e.URL, live: true}
-			name := model
-			if entry := g.engineEntry(t); entry != nil && entry.Aliases[model] != "" {
-				name = entry.Aliases[model]
-			}
-			if slices.Contains(g.listed(ctx, e.URL), name) {
-				return t, true
+			live = append(live, e)
+		}
+	}
+	return live
+}
+
+// ListedEngine finds an eligible live engine listing model on card.
+// A blank card searches all cards. The result belongs to st and is
+// nil when no catalog lists the model.
+//
+// A live llama-swap lists even models it would have to load. Keep the
+// first such listing, but prefer another eligible llama-swap that already
+// has the requested model ready. A ready hint still needs a listing.
+func (g *Gateway) ListedEngine(ctx context.Context, st *proto.Status, model, card string) *proto.Engine {
+	var first *proto.Engine
+	for _, e := range g.liveOn(st, card) {
+		name := model
+		entry := g.engineEntry(target{url: e.URL})
+		if entry != nil && entry.Aliases[model] != "" {
+			name = entry.Aliases[model]
+		}
+		ready := readySwapChild(st, e, entry, name)
+		if first != nil && !ready {
+			continue
+		}
+		if !slices.Contains(g.listed(ctx, e.URL), name) {
+			continue
+		}
+		if e.Type != "llama-swap" || ready {
+			return e
+		}
+		first = e
+	}
+	return first
+}
+
+// A router can report a model ready while its last busy slot drains
+// or its weights sit parked in RAM. Keep that catalog as a fallback,
+// but drop the preference for this copy. Another router can have
+// the same model under an active lease.
+func readySwapChild(st *proto.Status, router *proto.Engine, entry *config.Engine, model string) bool {
+	if router.Type != "llama-swap" || !slices.ContainsFunc(router.Models, func(m proto.Model) bool { return m.Name == model && m.State == "ready" }) {
+		return false
+	}
+	for _, l := range st.Leases {
+		if l.Engine != model || l.State == "active" {
+			continue
+		}
+		// Routers can share a group. Use the lease's card when known.
+		same := l.Group != "" && l.Group == router.Name
+		if entry != nil && l.Card != "" {
+			if cards := node.CardsOf(st, entry.GPU); len(cards) > 0 {
+				same = slices.Contains(cards, l.Card)
 			}
 		}
+		if same {
+			return false
+		}
+	}
+	return true
+}
+
+// resolve finds the engine for model, on card when one is named:
+// a live listing first, else a configured engine that can start.
+func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool) {
+	st := g.engineStatus()
+	if e := g.ListedEngine(ctx, st, model, card); e != nil {
+		return target{url: e.URL, live: true}, true
 	}
 	var serving []*config.Engine
 	for i := range g.Engines {
@@ -505,7 +600,7 @@ func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool
 	}
 	// One engine per card serves the model: the cheapest path to a card
 	// wins, and berth.toml's order breaks a tie.
-	e := fit.Rank(st, serving, nil)[0].Entry
+	e := fit.RankModel(st, model, serving, nil)[0].Entry
 	return target{url: e.URL, engine: e}, true
 }
 
@@ -520,13 +615,11 @@ func notServed(w http.ResponseWriter, model, card string, anthropic bool) {
 }
 
 func (g *Gateway) catalog(ctx context.Context, card string) []string {
-	st := g.nodeStatus()
+	st := g.engineStatus()
 	seen := map[string]bool{}
-	for _, e := range g.live() {
-		if e.Up && g.engineOn(st, e.Name, card) {
-			for _, m := range g.listed(ctx, e.URL) {
-				seen[m] = true
-			}
+	for _, e := range g.liveOn(st, card) {
+		for _, m := range g.listed(ctx, e.URL) {
+			seen[m] = true
 		}
 	}
 	for _, e := range g.Engines {

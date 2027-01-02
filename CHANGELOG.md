@@ -34,6 +34,8 @@ has a matching GitHub release whose body comes from its section below.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
+- Live model listings and request routing now agree on which engines can serve a request. The
+  gateway and `berth fit` prefer a ready llama-swap model and ignore stale catalogs after a restart.
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.

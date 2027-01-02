@@ -20,9 +20,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -379,6 +381,86 @@ func TestColdStartDrainsHolderAndStreams(t *testing.T) {
 	}
 	if len(st.Leases) != 1 || st.Leases[0].Engine != "llama-server" {
 		t.Fatalf("leases = %+v", st.Leases)
+	}
+}
+
+// An engine can answer before its first model list is available.
+// Cache an explicit empty array and retry a missing list.
+func TestListedCachesOnlyModelLists(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+		reads      int32
+	}{
+		{"loading", `{"status":"loading"}`, []string{"orchard"}, 2},
+		{"null", `{"data":null}`, []string{"orchard"}, 2},
+		{"empty", `{"data":[]}`, []string{}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if reads.Add(1) == 1 {
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				_, _ = io.WriteString(w, `{"data":[{"id":"orchard"}]}`)
+			}))
+			defer upstream.Close()
+			g := &Gateway{}
+			if ids := g.listed(t.Context(), upstream.URL); len(ids) != 0 {
+				t.Fatalf("first lookup %v", ids)
+			}
+			for range 2 {
+				if ids := g.listed(t.Context(), upstream.URL); !slices.Equal(ids, tc.want) {
+					t.Fatalf("lookup after %s returned %v, want %v", tc.body, ids, tc.want)
+				}
+			}
+			if n := reads.Load(); n != tc.reads {
+				t.Errorf("read /v1/models %d times, want %d", n, tc.reads)
+			}
+		})
+	}
+}
+
+// A live router reloads its models while its first list is still in flight.
+// The slow reply must not undo a later successful lookup.
+func TestListedKeepsNewerCatalog(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	send := sync.OnceFunc(func() { close(release) })
+	var reads atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			close(started)
+			<-release
+			_, _ = io.WriteString(w, `{"data":[{"id":"plum"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"orchard"}]}`)
+	}))
+	defer engine.Close()
+	defer send()
+
+	g := &Gateway{}
+	first := make(chan []string, 1)
+	go func() { first <- g.listed(t.Context(), engine.URL) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first read never reached the engine")
+	}
+	want := []string{"orchard"}
+	if got := g.listed(t.Context(), engine.URL); !slices.Equal(got, want) {
+		t.Fatalf("new list %v, want %v", got, want)
+	}
+	send()
+	if got := <-first; !slices.Equal(got, []string{"plum"}) {
+		t.Fatalf("original list %v, want [plum]", got)
+	}
+	if got := g.listed(t.Context(), engine.URL); !slices.Equal(got, want) {
+		t.Errorf("cached list %v, want %v", got, want)
+	}
+	if n := reads.Load(); n != 2 {
+		t.Errorf("read the model list %d times, want 2", n)
 	}
 }
 
@@ -1145,6 +1227,35 @@ func TestQueuedStartHeaders(t *testing.T) {
 	}
 }
 
+// An API model may have the same name as an engine. A lease for a
+// different child of that engine does not make this alias hot.
+func TestConfiguredSwapAliasMatchesEngineName(t *testing.T) {
+	st := proto.Status{
+		GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+		Leases: []proto.Lease{
+			{Engine: "fern", Group: "chat", Card: "gpu0", State: "active"},
+			{Engine: "grove", Group: "east", Card: "gpu1", State: "active"},
+		},
+	}
+	g := &Gateway{Socket: statusDaemon(t, st), Engines: []config.Engine{
+		{Name: "chat", GPU: "gpu0", URL: "http://127.0.0.1:8080", Type: "llama-swap", Serves: []string{"orchard", "fern"}, Aliases: map[string]string{"chat": "orchard"}},
+		{Name: "east", GPU: "gpu1", URL: "http://127.0.0.1:8081", Type: "llama-swap", Serves: []string{"grove", "fern"}, Aliases: map[string]string{"chat": "grove"}},
+	}}
+	cfg := config.Config{Engine: g.Engines}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		card string
+		idx  int
+	}{{"", 1}, {"gpu0", 0}} {
+		got, ok := g.resolve(t.Context(), "chat", tc.card)
+		if !ok || got.engine != &g.Engines[tc.idx] {
+			t.Errorf("chat on %q resolved to %q, want %q", tc.card, got.url, g.Engines[tc.idx].URL)
+		}
+	}
+}
+
 func TestModelAlias(t *testing.T) {
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
@@ -1175,5 +1286,32 @@ func TestModelAlias(t *testing.T) {
 	}
 	if _, ok := g.resolve(t.Context(), "stable", "gpu1"); ok {
 		t.Error("alias escaped card selection")
+	}
+}
+
+// Both llama-swap routers list qwen. West would have to unload
+// another model to serve it, while east already has qwen running.
+func TestResolvePrefersReadySwapModel(t *testing.T) {
+	west, east := cardEngine(t, "west"), cardEngine(t, "east")
+	st := proto.Status{
+		GPUs: []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+		Engines: []proto.Engine{
+			{Name: "west", URL: west.URL, Type: "llama-swap", Up: true, Models: []proto.Model{{Name: "other", State: "ready"}}},
+			{Name: "east", URL: east.URL, Type: "llama-swap", Up: true, Models: []proto.Model{{Name: "qwen", State: "ready"}}},
+		},
+	}
+	g := &Gateway{Socket: statusDaemon(t, st), Engines: []config.Engine{
+		{Name: "west", URL: west.URL, GPU: "gpu0", Type: "llama-swap", Serves: []string{"west-only"}, Aliases: map[string]string{"chat": "west-only"}},
+		{Name: "east", URL: east.URL, GPU: "gpu1", Type: "llama-swap", Serves: []string{"qwen"}, Aliases: map[string]string{"chat": "qwen"}},
+	}}
+	for _, tc := range []struct{ model, card, want string }{
+		{"qwen", "", east.URL}, {"chat", "", east.URL},
+		{"qwen", "gpu0", west.URL}, {"chat", "gpu0", west.URL},
+		{"qwen", "gpu1", east.URL}, {"west-only", "", west.URL},
+	} {
+		got, ok := g.resolve(t.Context(), tc.model, tc.card)
+		if !ok || !got.live || got.url != tc.want {
+			t.Errorf("model %q on %q resolved to %q, want live %q", tc.model, tc.card, got.url, tc.want)
+		}
 	}
 }

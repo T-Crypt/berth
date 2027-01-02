@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,6 +46,52 @@ func liveStatusDaemon(t *testing.T, st *atomic.Pointer[proto.Status]) string {
 		}
 	}()
 	return sock
+}
+
+// An engine that restarts on the same URL can offer different models
+// before its old list would expire.
+func TestModelListAfterAnEngineRestart(t *testing.T) {
+	for _, routeOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("routeOnly=%t", routeOnly), func(t *testing.T) {
+
+			var reads atomic.Int32
+			router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				model := "orchard"
+				if reads.Add(1) > 1 {
+					model = "apricot"
+				}
+				fmt.Fprintf(w, `{"data":[{"id":%q}]}`, model)
+			}))
+			defer router.Close()
+			var st atomic.Pointer[proto.Status]
+			set := func(state string) {
+				st.Store(&proto.Status{Engines: []proto.Engine{{Name: "router", URL: router.URL, Up: state == "up", State: state}}})
+			}
+			g := &Gateway{Socket: liveStatusDaemon(t, &st)}
+			set("up")
+			check := func(model string, want bool) {
+				t.Helper()
+				if _, ok := g.resolve(t.Context(), model, ""); ok != want {
+					t.Errorf("route for %s = %v, want %v", model, ok, want)
+				}
+			}
+			check("orchard", true)
+			check("apricot", false)
+			set("latched")
+			if routeOnly {
+				check("orchard", false)
+			} else if got := g.catalog(t.Context(), ""); len(got) != 0 || reads.Load() != 1 {
+				t.Fatalf("offline list %v after %d reads", got, reads.Load())
+			}
+			set("up")
+			check("apricot", true)
+			check("orchard", false)
+			if n := reads.Load(); n != 2 {
+				t.Errorf("model list fetched %d times, want 2", n)
+			}
+		})
+	}
+
 }
 
 // An engine whose lease is draining still answers, and on aphotic Strata took
@@ -180,5 +227,31 @@ func TestComfyPromptWaitsForLease(t *testing.T) {
 				t.Fatal("prompt never went through")
 			}
 		})
+	}
+}
+
+// A list cached before the drain can outlive the route. Configured models
+// stay in the catalog because the gateway can still start or resume them.
+func TestCatalogFollowsAChangingLease(t *testing.T) {
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"orchard"}]}`)
+	}))
+	defer router.Close()
+	var st atomic.Pointer[proto.Status]
+	g := &Gateway{Socket: liveStatusDaemon(t, &st), Engines: []config.Engine{{
+		Name: "router", URL: router.URL, Serves: []string{"local"}, Aliases: map[string]string{"assistant": "local"},
+	}}}
+	for _, state := range []string{"active", "draining", "releasing", "parking", "parked", "active"} {
+		st.Store(&proto.Status{
+			Engines: []proto.Engine{{Name: "router", URL: router.URL, Up: true}},
+			Leases:  []proto.Lease{{Engine: "router", State: state}},
+		})
+		want := []string{"assistant", "local"}
+		if state == "active" {
+			want = append(want, "orchard")
+		}
+		if got := g.catalog(t.Context(), ""); !slices.Equal(got, want) {
+			t.Errorf("%s catalog = %v, want %v", state, got, want)
+		}
 	}
 }

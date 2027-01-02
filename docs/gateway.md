@@ -87,6 +87,15 @@ To switch, move the alias to the new engine and point it at a name in that
 engine's `serves`. Aliases follow the same per-card uniqueness rule as
 `serves` and cannot point to another alias.
 
+When a llama-swap entry serves several models, `berth fit MODEL` checks the requested
+child's lease on the router's card. If `fern` is running in the `west` group, `berth fit west`
+still reports a running engine. A query for `orchard` needs a lease for `orchard` or for the
+router itself to report a hot start. The switch book still measures starts by configured
+engine. It has no timing for a child loaded internally by llama-swap.
+
+If a client alias and an engine share a name, an exact engine name still wins for
+`berth fit`. The gateway reads the model field as a model name or alias.
+
 For each request the gateway:
 
 1. reads the model name from the body;
@@ -472,8 +481,31 @@ A client that works on gpu1 sets its base URL to `http://127.0.0.1:9799/cards/gp
 `berth config check` still refuses two entries that serve one model on the same card, or where either names no
 card.
 
+A model known only from a live engine's list drops out of `GET /v1/models` and the card's list
+while the engine is parked, draining, parking or releasing its lease, unless another eligible
+engine lists it. Configured models and aliases stay listed so the gateway can start or resume them.
+
+The gateway caches an engine's model list for 30 seconds. When the gateway sees the engine
+go offline during model lookup or on the switchboard, it drops that list. The next lookup
+after the engine comes back reads its new models, even at the same URL.
+
 A request without the prefix picks the card itself. An engine that is up and lists the model answers first.
-Otherwise the gateway takes the card that costs least to reach, in this order:
+When several llama-swap routers list the model, the gateway prefers a router that already reports
+the model ready. This can keep a different model loaded on the first card. It checks the model name
+after applying each router's alias and still requires the name in that router's list. Equal choices
+keep their order. A card-specific URL still limits the choice to that card.
+
+A router can keep reporting a model ready while the last request finishes and the lease
+drains. When the model's lease is leaving the card or parked in RAM, the gateway prefers a
+ready copy on another router. If no such copy is available, the original listing is still
+eligible.
+
+For a model known only through live catalogs, `berth fit` uses the same router selection and
+ranks the model's own lease on that router's card. A configured engine or model name still
+takes precedence. The CLI reads the lists directly, so a change during the gateway's cache
+interval can give the two commands different views.
+
+Without a live listing, the gateway takes the card that costs least to reach, in this order:
 
 1. the card where the model's engine is parked in RAM;
 2. a free card: no lease, waiter, stowaway or active claim, and not in a VM;

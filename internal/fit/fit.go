@@ -9,6 +9,7 @@
 package fit
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -56,21 +57,33 @@ type Candidate struct {
 // their order (berth.toml's). book is the gateway's switch book, nil for
 // none: every start is then unknown.
 func Rank(st *proto.Status, engines []*config.Engine, book *swapcost.Book) []Candidate {
+	return RankModel(st, "", engines, book)
+}
+
+// RankModel ranks engines for a client model name. A llama-swap group
+// can hold the card for a different model. Keep the configured router
+// as the candidate and check its card for the requested child.
+// An empty model asks about the engines themselves.
+func RankModel(st *proto.Status, model string, engines []*config.Engine, book *swapcost.Book) []Candidate {
 	out := make([]Candidate, 0, len(engines))
 	for _, e := range engines {
-		out = append(out, candidate(st, e, book))
+		var child string
+		if e.Type == "llama-swap" && model != "" {
+			child = cmp.Or(e.Aliases[model], model)
+		}
+		out = append(out, candidate(st, e, child, book))
 	}
 	slices.SortStableFunc(out, func(a, b Candidate) int { return int(a.Path) - int(b.Path) })
 	return out
 }
 
-func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidate {
+func candidate(st *proto.Status, e *config.Engine, child string, book *swapcost.Book) Candidate {
 	c := Candidate{Engine: e.Name, Entry: e, Tier: swapcost.Cold}
 	v := node.View(st, e.GPU)
 	switch {
-	case running(v, e.Name):
+	case running(v, e.Name, child):
 		c.Path, c.Tier, c.Why = Running, swapcost.Hot, "already on the card"
-	case Parked(st, e.Name):
+	case Parked(st, e.Name) || child != "" && Parked(v, child):
 		c.Path, c.Tier, c.Why = Resume, swapcost.Warm, "parked in RAM"
 	case CardFree(v):
 		c.Path, c.Why = Free, "the card is free"
@@ -110,11 +123,17 @@ func holders(st *proto.Status) string {
 	}
 }
 
-// running is whether a lease of the engine, or of a model in its group (a
-// llama-swap's), is active on the card: a request for it needs no switch.
-func running(st *proto.Status, name string) bool {
+// An engine query counts its whole group. A query for one child
+// needs that child or a lease held directly by the engine.
+func running(st *proto.Status, name, child string) bool {
 	return st != nil && slices.ContainsFunc(st.Leases, func(l proto.Lease) bool {
-		return l.State == "active" && (l.Engine == name || l.Group == name)
+		if l.State != "active" {
+			return false
+		}
+		if child != "" {
+			return l.Engine == name || l.Engine == child
+		}
+		return l.Engine == name || l.Group == name
 	})
 }
 
