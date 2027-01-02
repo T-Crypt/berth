@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package fit ranks where a request can run: which engine, by what path
-// (resume from RAM, a free card, a drain of the holder, or a wait for a card
+// (resume from RAM, a free card, sharing, a drain, or a wait for a card
 // something keeps), and what the start costs, each cost with its source. It
 // reads a status and the engines' contracts and does no I/O, so a recorded
 // status replays the same answer. Fit advises; the broker decides.
@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/T-Crypt/berth/internal/broker"
 	"github.com/T-Crypt/berth/internal/config"
 	"github.com/T-Crypt/berth/internal/contract"
 	"github.com/T-Crypt/berth/internal/node"
@@ -27,11 +28,12 @@ const (
 	Running Path = iota // its own lease holds the card: nothing to switch
 	Resume              // parked in RAM: a resume puts it back
 	Free                // nothing holds, uses or waits for the card
+	Share               // enough room beside the current holders
 	Drain               // the holder is drained first
-	Blocked             // a VM, a cordon or a pinned lease keeps the card
+	Blocked             // the card or the engine is out of reach
 )
 
-var pathNames = [...]string{Running: "running", Resume: "resume", Free: "free", Drain: "drain", Blocked: "blocked"}
+var pathNames = [...]string{Running: "running", Resume: "resume", Free: "free", Share: "share", Drain: "drain", Blocked: "blocked"}
 
 func (p Path) String() string { return pathNames[p] }
 
@@ -74,17 +76,21 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 		c.Path, c.Tier, c.Why = Resume, swapcost.Warm, "parked in RAM"
 	case CardFree(v):
 		c.Path, c.Why = Free, "the card is free"
-	case v != nil && OutOfReach(v) == "":
-		c.Path, c.Why = Drain, "drains "+holders(v)
+	case v == nil:
+		c.Path, c.Why = Blocked, "berthd did not report the card"
 	default:
-		c.Path, c.Why = Blocked, OutOfReach(v)
-		if c.Why == "" {
-			c.Why = "berthd did not report the card"
-		}
+		c.Path, c.Why = occupied(v, e)
 	}
 	if c.Path == Blocked {
 		c.Start = contract.Duration{Source: contract.Unknown, Why: "the card is out of reach"}
 		return c
+	}
+	if c.Path == Drain {
+		if why := drainWait(v, e); why != "" {
+			c.Path, c.Why = Blocked, why
+			c.Start = contract.Duration{Source: contract.Unknown, Why: c.Why}
+			return c
+		}
 	}
 	for _, s := range contract.Build(e.Name, e, st, book).Switch {
 		if s.Tier == c.Tier {
@@ -92,6 +98,113 @@ func candidate(st *proto.Status, e *config.Engine, book *swapcost.Book) Candidat
 		}
 	}
 	return c
+}
+
+// A whole-card start needs every active holder to yield. A sized
+// request may fit beside a holder, so leave those to the broker.
+func drainWait(v *proto.Status, e *config.Engine) string {
+	if e.LearnSize || e.NeedsMiB.Bytes() != nil {
+		return ""
+	}
+	want, err := broker.ParsePriority(e.RunPriority())
+	if err != nil || want == broker.Hold {
+		return ""
+	}
+	// A booking can change the priority that the engine asks for.
+	booked := slices.ContainsFunc(v.Bookings, func(b proto.Booking) bool { return b.Engine == e.Name })
+	for _, l := range v.Leases {
+		if l.State != "active" {
+			continue
+		}
+		if l.TurnS > 0 {
+			return l.Holder() + " has its minimum turn"
+		}
+		if !booked && l.Priority != "" {
+			if p, err := broker.ParsePriority(l.Priority); err == nil && p > want {
+				return l.Holder() + " has higher priority"
+			}
+		}
+	}
+	return ""
+}
+
+// occupied ranks a cold start on a card or set of cards in use.
+func occupied(v *proto.Status, e *config.Engine) (Path, string) {
+	if names, ok := sizedDrains(v, e); ok {
+		if len(names) == 0 {
+			return Share, "fits beside the current holders"
+		}
+		return Drain, "drains " + strings.Join(names, " and ")
+	}
+	if why := OutOfReach(v); why != "" {
+		return Blocked, why
+	}
+	return Drain, "drains " + holders(v)
+}
+
+// sizedDrains counts only the holders needed to cover each card's
+// shortfall, in the order the broker reports them. A pinned holder on
+// a card with enough room can stay. Without a complete plan, keep the
+// ordinary ranking, including for older daemons.
+func sizedDrains(v *proto.Status, e *config.Engine) ([]string, bool) {
+	if e.WholeMachine || len(v.Leases) == 0 || len(v.Waiting) > 0 ||
+		v.ProbeErr != "" || v.Passthrough != nil || Cordoned(v) {
+		return nil, false
+	}
+	if e.LearnSize {
+		// learn_size names one card. Its broker alone knows the peak.
+		return nil, len(v.GPUs) == 1 && slices.Contains(v.GPUs[0].LearnedFit, e.Name)
+	}
+	needs := e.NeedsMiB.Bytes()
+	if len(needs) == 0 {
+		return nil, false
+	}
+	cards := node.CardsOf(v, e.GPU)
+	if len(cards) != len(v.GPUs) || (len(needs) != 1 && len(needs) != len(cards)) {
+		return nil, false
+	}
+	want, err := broker.ParsePriority(e.RunPriority())
+	if err != nil {
+		return nil, false
+	}
+	var names []string
+	// Sizes follow the configured list, which may reverse the status order.
+	for i, card := range cards {
+		j := slices.IndexFunc(v.GPUs, func(g proto.GPU) bool { return g.Card == card })
+		need := needs[min(i, len(needs)-1)]
+		if j < 0 || need == 0 || v.GPUs[j].APU || v.GPUs[j].Passthrough != nil {
+			return nil, false
+		}
+		room := v.GPUs[j].Shareable
+		if room >= need {
+			continue
+		}
+		// A run booking can override the requested priority.
+		if slices.ContainsFunc(v.Bookings, func(b proto.Booking) bool { return b.Engine == e.Name }) {
+			return nil, false
+		}
+		gap := need - room
+		for _, l := range v.Leases {
+			if l.Card != card || l.DrainBytes == 0 || l.Pinned || l.State != "active" {
+				continue
+			}
+			p, err := broker.ParsePriority(l.Priority)
+			if err != nil || p > want || want != broker.Hold && (l.TurnS > 0 || l.Booking != "") {
+				continue
+			}
+			if name := l.Holder(); !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+			gap -= min(gap, l.DrainBytes)
+			if gap == 0 {
+				break
+			}
+		}
+		if gap != 0 {
+			return nil, false
+		}
+	}
+	return names, true
 }
 
 // holders names what holds or waits for the card, for a drain's reason.

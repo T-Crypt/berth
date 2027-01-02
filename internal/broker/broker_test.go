@@ -350,6 +350,39 @@ func TestSizedLeasesShareTheCard(t *testing.T) {
 	pending(t, big) // batch may not drain interactive holders, and 10 GiB is not free
 }
 
+func TestStatusCountsPromisedMemory(t *testing.T) {
+	b := New(Config{Reserve: GiB}, &card{total: 24 * GiB, used: 2 * GiB}, procs.Map{})
+	b.Tick(t.Context())
+	held := must(t, acquire(b, Request{Engine: "render", Pinned: true, Needs: 17 * GiB}))
+	defer held.Release()
+	g := b.Status().GPUs[0]
+	if g.Free != 22*GiB || g.Shareable != 4*GiB {
+		t.Fatalf("driver free %d, shareable %d", g.Free, g.Shareable)
+	}
+	must(t, acquire(b, Request{Engine: "chat", Needs: g.Shareable})).Release()
+}
+
+// The renderer stays. Only the batch lease can make room for the model.
+func TestStatusReportsOnlyTheBudgetADrainCanFree(t *testing.T) {
+	b, c, _ := setup(t, procs.Map{101: 100})
+	render := must(t, acquire(b, Request{Engine: "render", Priority: Foreground, Needs: 20 * GiB, Pinned: true}))
+	defer render.Release()
+	embed := must(t, acquire(b, Request{Engine: "embed", Priority: Batch, Needs: 3 * GiB}))
+	defer embed.Release()
+	embed.Attach(100)
+	c.set(gpu.Proc{PID: 101, Used: 2 * GiB})
+	b.Tick(t.Context())
+	st := b.Status()
+	if st.GPUs[0].Shareable != GiB || st.Leases[0].DrainBytes != 3*GiB || st.Leases[1].DrainBytes != 0 {
+		t.Fatalf("expected 1 GiB free and 3 GiB from embed: %+v", st.Leases)
+	}
+	c.set(gpu.Proc{PID: 101, Used: 5 * GiB})
+	b.Tick(t.Context())
+	if g := b.Status().Leases[0].DrainBytes; g != 0 {
+		t.Fatalf("reported %d bytes on an overcommitted card", g)
+	}
+}
+
 func TestSizedRequestDrainsOnlyWhatItNeeds(t *testing.T) {
 	b, _, _ := setup(t, procs.Map{})
 	small := must(t, acquire(b, Request{Engine: "small", Needs: 4 * GiB}))

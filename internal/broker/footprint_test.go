@@ -117,6 +117,21 @@ func TestFootprintIgnoresACorruptFile(t *testing.T) {
 	}
 }
 
+func TestStatusMatchesLearnedSize(t *testing.T) {
+	b, c, _ := setup(t, procs.Map{101: 100})
+	const peak = 4*GiB - besideHeadroom
+	runFootprint(t, b, c, "small", peak)
+	runFootprint(t, b, c, "big", peak+1)
+	runFootprint(t, b, c, "big", peak)
+	held := must(t, acquire(b, Request{Engine: "render", Needs: 20 * GiB, Pinned: true}))
+	defer held.Release()
+
+	if got := b.Status().GPUs[0].LearnedFit; len(got) != 1 || got[0] != "small" {
+		t.Fatalf("fits beside render: %v, want only small", got)
+	}
+	must(t, acquire(b, Request{Engine: "small", LearnSize: true})).Release()
+}
+
 // A LearnSize lease takes the engine's measured peak plus the load headroom,
 // not the whole card, so a sized engine is granted beside it and the holder
 // is never drained. An engine never measured still takes the whole card.
