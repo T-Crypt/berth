@@ -20,10 +20,16 @@ has a matching GitHub release whose body comes from its section below.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)
+- `berth stop --wait` reports a refused drain and exits 1 when the model keeps its lease.
+- `berth stop --wait` now waits for every card of a split model and reports the lease stuck if any share is stuck.
+- `berth stop` now stops a running engine that supports parking instead of leaving it in RAM.
+- A parked engine keeps its RAM accounting during a stop and can still be resumed if the
+  runner refuses the drain.
 - An engine that drops the connection before it answers gives a 502 with the code
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
-- Berth rejects repeated GPUs even when a split lists the same card by name and PCI address.
-  A request for `/cards/CARD/v1` now stays on that card when it takes a fallback.
+- ComfyUI workflows stay with their selected engine and keep a unique, retrievable job id
+  across retries. The gateway returns 503 on a failed enqueue and retries saving accepted prompt
+  ids before submitting more work. A busy card no longer holds up another card's queue.
 - `berth fit` and the gateway treat a multi-card engine as blocked when any card it needs is in a VM.
 - `berth fit` and the gateway recognize a card in a VM when an older single-card daemon reports it only on the status.
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
@@ -33,7 +39,17 @@ has a matching GitHub release whose body comes from its section below.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
+- Berth rejects repeated GPUs even when a split lists the same card by name and PCI address.
+  A request for `/cards/CARD/v1` now stays on that card when it takes a fallback.
 - The gateway test for queue position no longer races the lease timeout.
+- A request refused by `berth queue drop` or a training lock can no longer take the
+  card. A canceled wake stays parked until another request asks for it.
+- Dropping a queued wake, or refusing it for training, ends that gateway request.
+  A later wake of the same lease no longer sends the old request to the engine.
+- A gateway wake ends when the runner releases the lease or parks again. If the
+  runner was ready and refused the drain, the request can now continue.
+- A single-card request that times out or disconnects while Berth is sending a wait
+  notification no longer keeps its place in the queue or locks the card for training.
 
 ## [v0.8.1] - 2026-12-27
 
