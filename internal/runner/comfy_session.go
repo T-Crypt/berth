@@ -48,9 +48,7 @@ func (session *comfySession) wait(o Options, done <-chan struct{}, say func(stri
 	if !session.initialized {
 		session.initialized = true
 		if o.ExitComfyUIIdle {
-			if keys, err := comfyHistoryKeys(o.DrainComfyUI, o.APIKey, session.granted); err == nil {
-				session.baseline = keys
-			}
+			_, _ = session.checkHistory(o.DrainComfyUI, o.APIKey)
 		}
 	}
 	for {
@@ -86,7 +84,7 @@ func (session *comfySession) wait(o Options, done <-chan struct{}, say func(stri
 				say("ComfyUI queue empty; handing off")
 				return true
 			case session.baseline == nil:
-				session.baseline, err = comfyHistoryKeys(o.DrainComfyUI, o.APIKey, session.granted)
+				_, err = session.checkHistory(o.DrainComfyUI, o.APIKey)
 				if err != nil {
 					if histBad.IsZero() {
 						histBad = time.Now()
@@ -105,7 +103,7 @@ func (session *comfySession) wait(o Options, done <-chan struct{}, say func(stri
 					histBad = time.Time{}
 				}
 			default:
-				newJob, herr := comfyFirstNewJob(o.DrainComfyUI, o.APIKey, session.baseline)
+				newJob, herr := session.checkHistory(o.DrainComfyUI, o.APIKey)
 				if herr == nil {
 					histBad = time.Time{}
 				}
@@ -159,34 +157,49 @@ func (session *comfySession) wait(o Options, done <-chan struct{}, say func(stri
 	}
 }
 
-// comfyHistoryKeys excludes timestamped terminal work from the baseline
-// when it belongs to the current grant.
-func comfyHistoryKeys(base, key string, since time.Time) (map[string]bool, error) {
+// checkHistory captures the baseline on the first successful read.
+// /history returns the newest job only. When that job is deleted, an
+// older one can have an ID we never saw. Check its time on every read.
+// For servers without timestamps, keep using the change of ID.
+func (session *comfySession) checkHistory(base, key string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	history, err := comfy.History(httpauth.WithBearer(ctx, key), base)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	keys := make(map[string]bool, len(history))
-	for k, record := range history {
-		if since.IsZero() || !comfyCompletedAfter(record, since) {
-			keys[k] = true
+	first := session.baseline == nil
+	if first {
+		session.baseline = make(map[string]bool, len(history))
+	}
+	found := false
+	for id, record := range history {
+		if session.baseline[id] {
+			continue
+		}
+		current, dated := comfyCompletedAfter(record, session.granted)
+		switch {
+		case current:
+			found = true
+		case first:
+			session.baseline[id] = true
+		case !dated:
+			found = true
 		}
 	}
-	return keys, nil
+	return found, nil
 }
 
-// comfyCompletedAfter accepts only terminal work recorded in this grant. Missing,
-// malformed, or future timestamps cannot prove that lifetime history is new work.
-func comfyCompletedAfter(raw json.RawMessage, since time.Time) bool {
+// comfyCompletedAfter reports whether a terminal event belongs to this
+// grant and whether the record carries a completion time at all.
+func comfyCompletedAfter(raw json.RawMessage, since time.Time) (current, dated bool) {
 	var record struct {
 		Status struct {
 			Messages [][]json.RawMessage `json:"messages"`
 		} `json:"status"`
 	}
 	if json.Unmarshal(raw, &record) != nil {
-		return false
+		return false, false
 	}
 	for _, message := range record.Status.Messages {
 		if len(message) != 2 {
@@ -200,25 +213,13 @@ func comfyCompletedAfter(raw json.RawMessage, since time.Time) bool {
 		var detail struct {
 			Timestamp int64 `json:"timestamp"`
 		}
-		if json.Unmarshal(message[1], &detail) == nil {
+		if json.Unmarshal(message[1], &detail) == nil && detail.Timestamp != 0 {
+			dated = true
 			completed := time.UnixMilli(detail.Timestamp)
 			if completed.After(since) && !completed.After(time.Now()) {
-				return true
+				return true, true
 			}
 		}
 	}
-	return false
-}
-
-func comfyFirstNewJob(base, key string, baseline map[string]bool) (bool, error) {
-	keys, err := comfyHistoryKeys(base, key, time.Time{})
-	if err != nil {
-		return false, err
-	}
-	for k := range keys {
-		if !baseline[k] {
-			return true, nil
-		}
-	}
-	return false, nil
+	return false, dated
 }

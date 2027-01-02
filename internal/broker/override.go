@@ -36,16 +36,12 @@ const dropReason = "dropped from the queue by the operator (berth queue drop)"
 // neither can be set here. The returned line says what changed.
 func (b *Broker) Queue(id string, action QueueAction, prio string) (string, error) {
 	b.mu.Lock()
-	var w *lease
-	for _, q := range b.queue {
-		if q.id == id {
-			w = q
-		}
-	}
-	if w == nil {
+	i := slices.IndexFunc(b.queue, func(q *lease) bool { return q.id == id })
+	if i < 0 {
 		b.mu.Unlock()
 		return "", notFound(fmt.Sprintf("no waiter %s on this card", id))
 	}
+	w := b.queue[i]
 	reordering := w.gang != nil && (action == QueueBump || action == QueuePrio)
 	if reordering {
 		// Take the same lock order as the grant, including the cards
@@ -86,10 +82,8 @@ func (b *Broker) Queue(id string, action QueueAction, prio string) (string, erro
 		w.prio, w.basePrio, w.operatorPrio, w.booking = p, p, true, ""
 		b.sortQueue()
 	case QueueDrop:
-		select {
-		case w.lockCh <- dropReason:
-		default:
-		}
+		b.queue = slices.Delete(b.queue, i, i+1)
+		b.refuseQueued(w, dropReason)
 		detail = "dropped by the operator"
 	default:
 		return "", fmt.Errorf("unknown queue action %q (bump, prio, drop)", action)
@@ -108,7 +102,7 @@ func (b *Broker) Queue(id string, action QueueAction, prio string) (string, erro
 		for _, s := range w.gang.shares {
 			s.b.schedule(s.b.now())
 		}
-	} else if action != QueueDrop {
+	} else {
 		b.schedule(b.now())
 	}
 	return detail, nil
