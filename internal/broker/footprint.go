@@ -69,10 +69,36 @@ func (b *Broker) learnSize(r Request) (uint64, string) {
 	if peak == 0 {
 		return 0, "not measured yet, so the whole card"
 	}
-	if peak+besideHeadroom >= b.ceiling() {
-		return 0, fmt.Sprintf("its measured peak %s fills the card", sizeHuman(peak))
+	if size, why := learnedShare(peak, b.ceiling()); size > 0 {
+		return size, why
+	}
+	return 0, fmt.Sprintf("its measured peak %s fills the card", sizeHuman(peak))
+}
+
+// learnedShare returns a sized reservation only if it leaves room to share.
+func learnedShare(peak, ceiling uint64) (uint64, string) {
+	if peak == 0 || peak+besideHeadroom >= ceiling {
+		return 0, ""
 	}
 	return peak + besideHeadroom, fmt.Sprintf("sized from its measured peak %s", sizeHuman(peak))
+}
+
+// Unleased work may have left a learned request no room to share when
+// it queued. Recheck all such waiters on the new card reading, including
+// those behind a blocked waiter. A parked run keeps its original lease.
+func (b *Broker) refreshLearnedShares() {
+	if len(b.queue) == 0 || b.snap.APU {
+		return
+	}
+	ceiling := b.ceiling()
+	for _, w := range b.queue {
+		if w.needs != 0 || w.sized == "" || w.resumed {
+			continue
+		}
+		if size, why := learnedShare(b.hotPeak(w.engine), ceiling); size > 0 {
+			w.needs, w.sized = size, why
+		}
+	}
 }
 
 // footprints is the table keyed by engine key: the lease's group, else its
@@ -124,7 +150,17 @@ func (b *Broker) foldFootprint(l *lease, now time.Time) {
 		n = &engineFootprint{}
 		b.footprints[l.engine] = n
 	}
-	n.HotPeak = max(n.HotPeak, l.peak)
+	if l.peak > n.HotPeak {
+		n.HotPeak = l.peak
+		// A new run may already be waiting behind this one. Refresh
+		// learned requests before scheduling on the freed memory. A
+		// parked lease resuming its run keeps the size it was granted.
+		for _, w := range b.queue {
+			if w.engine == l.engine && w.sized != "" && !w.resumed {
+				w.needs, w.sized = b.learnSize(Request{Engine: w.engine, LearnSize: true})
+			}
+		}
+	}
 	n.Priority, n.MinTurn = l.prio.String(), l.minTurn
 	b.footprintDirty = true
 }
@@ -142,15 +178,20 @@ func sizeHuman(n uint64) string {
 // key, the last run's peak and the peaks learn_size and RAM figures read,
 // sorted by name. A llama-swap model's entry may carry only its own peaks;
 // the last-run figure sits on its group's. b.mu must be held.
-func (b *Broker) footprintStatus() []proto.EngineFootprint {
+func (b *Broker) footprintStatus(engine string) []proto.EngineFootprint {
 	out := []proto.EngineFootprint{}
 	for k, f := range b.footprints {
 		if f == nil || f.Last == 0 && f.HotPeak == 0 && f.RAMPeak == 0 && f.ParkedRAM == 0 {
 			continue
 		}
-		out = append(out, proto.EngineFootprint{Engine: k, Bytes: f.Last, Runs: f.Runs, At: f.At,
+		fp := proto.EngineFootprint{Engine: k, Bytes: f.Last, Runs: f.Runs, At: f.At,
 			HotPeakBytes: f.HotPeak, RAMPeakBytes: f.RAMPeak, ParkedRAMBytes: f.ParkedRAM,
-			Priority: f.Priority, MinTurnS: f.MinTurn.Seconds()})
+			Priority: f.Priority, MinTurnS: f.MinTurn.Seconds()}
+		if engine != "" && k == engine {
+			size, _ := b.learnSize(Request{Engine: engine, LearnSize: true})
+			fp.LearnedBytes = &size
+		}
+		out = append(out, fp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Engine < out[j].Engine })
 	return out

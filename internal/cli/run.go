@@ -108,13 +108,10 @@ func runEngine(c *Context, training bool) int {
 		return c.fail(required)
 	}
 	applyEngineEntry(c, &e, engineFlags{
-		priority: prio, needsMiB: &needs, drainPost: drainPost, drainSlots: drainSlots,
+		priority: prio, needsMiB: &needs, learnSize: learnSize, drainPost: drainPost, drainSlots: drainSlots,
 		drainComfyUI: drainComfy, keepComfyUI: keepComfy, drainMax: drainMax, minTurn: minTurn,
 		window: &win, container: container, compose: composeFile, front: frontAddr,
 	})
-	if c.Changed("learn-size") {
-		e.LearnSize = *learnSize
-	}
 	if c.Changed("api-key-env") {
 		e.APIKeyEnv = *keyEnv
 	}
@@ -240,6 +237,7 @@ func engineEntry(cfg config.Config, as, group string) *config.Engine {
 type engineFlags struct {
 	priority     *string
 	needsMiB     *config.MiBs
+	learnSize    *bool
 	drainPost    *string
 	drainSlots   *string
 	drainComfyUI *string
@@ -270,11 +268,27 @@ func applyEngineEntry(c *Context, e *config.Engine, f engineFlags) {
 		}
 		e.Priority = *prio
 	}
+	// A sizing flag replaces an inherited method. Leave two explicit
+	// settings together for CheckLearnSize to validate.
 	if c.Changed("needs-mib") {
+		if e.LearnSize && !c.Changed("learn-size") {
+			notice("needs-mib", "learn_size", "true")
+			e.LearnSize = false
+		}
 		if len(e.NeedsMiB.Bytes()) > 0 && !slices.Equal(e.NeedsMiB, *needs) {
 			notice("needs-mib", "needs_mib", e.NeedsMiB.String())
 		}
 		e.NeedsMiB = *needs
+	}
+	if c.Changed("learn-size") {
+		if *f.learnSize && !c.Changed("needs-mib") && len(e.NeedsMiB.Bytes()) > 0 {
+			notice("learn-size", "needs_mib", e.NeedsMiB.String())
+			e.NeedsMiB = nil
+		}
+		if e.LearnSize && !*f.learnSize {
+			notice("learn-size", "learn_size", "true")
+		}
+		e.LearnSize = *f.learnSize
 	}
 	drains := []struct {
 		flag, key string

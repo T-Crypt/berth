@@ -171,7 +171,12 @@ func handle(ctx context.Context, c net.Conn, n *node.Node, x Extras, log *slog.L
 	}
 	switch first.Op {
 	case proto.OpStatus:
-		st := n.Status()
+		var st proto.Status
+		if first.LearnSize && first.Engine != "" {
+			st = n.LearnedStatus(first.Card, first.Engine)
+		} else {
+			st = n.Status()
+		}
 		st.Engines, st.Host, st.Insights = x.Engines(), x.Host(), x.Insights()
 		st.Alerts = x.Alerts()
 		st.Schedules = schedules(x.Windows, &st, time.Now())

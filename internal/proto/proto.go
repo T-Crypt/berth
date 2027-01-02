@@ -167,6 +167,8 @@ type Msg struct {
 	// LearnSize asks berthd to size an OpAcquire or OpReattach with no
 	// Needs from the engine's measured peak. A berthd that predates it
 	// grants the whole card, as it would without.
+	// On OpStatus, request the named card's view with the engine's
+	// LearnedBytes. An older daemon returns machine status as usual.
 	LearnSize bool `json:"learn_size,omitempty"`
 	// Card is the card an OpAcquire or OpReattach is for: its name on the
 	// node (gpu1) or its PCI address, or a comma list of them for one lease
@@ -464,6 +466,9 @@ type EngineFootprint struct {
 	// HotPeakBytes is the most VRAM a run under this exact name held, the
 	// figure learn_size sizes a lease from.
 	HotPeakBytes uint64 `json:"hot_peak_vram_bytes,omitempty"`
+	// LearnedBytes is what a learn_size lease would ask for on this
+	// card, zero for the whole card. Only a targeted OpStatus sets it.
+	LearnedBytes *uint64 `json:"learned_bytes,omitempty"`
 	// RAMPeakBytes is the most host RAM a run held while active.
 	RAMPeakBytes uint64 `json:"ram_peak_bytes,omitempty"`
 	// ParkedRAMBytes is the host RAM the engine last held parked.

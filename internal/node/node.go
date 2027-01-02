@@ -426,6 +426,19 @@ func cmpErr(first, err error) error {
 	return err
 }
 
+// LearnedStatus keeps the footprint on the card the engine runs on. A
+// machine-wide status keeps only the first footprint of each name. When
+// the card is missing, return the inventory so the reader can say so.
+func (n *Node) LearnedStatus(key, engine string) proto.Status {
+	c, err := n.Card(key)
+	if err != nil {
+		return n.Status()
+	}
+	st := c.B.StatusFor(engine)
+	named(&st, c)
+	return st
+}
+
 // Status is the machine's status: every card's GPU, leases, waiters and
 // stowaways named by card, the board's counters added up, and what every
 // card shares (the event sequence, claims, priorities, unprotected runs)

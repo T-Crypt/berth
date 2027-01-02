@@ -1106,6 +1106,7 @@ func (b *Broker) Tick(ctx context.Context) {
 		b.measureRAM(l)
 	}
 	b.claimed = claimed
+	b.refreshLearnedShares()
 	b.noteServed()
 	b.closeWindows(now)
 	b.closeForDowntime(now)
