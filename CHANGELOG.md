@@ -16,11 +16,7 @@ has a matching GitHub release whose body comes from its section below.
 - Berth counts all of a ComfyUI server's workers before asking it to unload, up to the memory the card reports in use.
 - Removing a ComfyUI history entry no longer ends an idle session when the next visible job finished before the run started.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
-- The gateway honors `--ready` between polls and during a pending start's health
-  check, so it can report the queue position while the lease is still waiting.
-- An engine that answers a later chat or accepts a ComfyUI workflow after a
-  start timeout can restart normally without a 15-second cooldown.
-- The gateway no longer starts an engine when its first probe failed because the client left.
+- An engine with `whole_machine = true` now takes the card to itself even when it also sets `needs_mib`.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
 - A queue bump, priority change or manual switch now follows a multi-card request onto every
   card, even while it is joining the queues. A request moved to the front can start immediately.
@@ -43,6 +39,11 @@ has a matching GitHub release whose body comes from its section below.
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
+- The gateway honors `--ready` between polls and during a pending start's health
+  check, so it can report the queue position while the lease is still waiting.
+- An engine that answers a later chat or accepts a ComfyUI workflow after a
+  start timeout can restart normally without a 15-second cooldown.
+- The gateway no longer starts an engine when its first probe failed because the client left.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.

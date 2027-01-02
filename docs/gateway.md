@@ -984,7 +984,8 @@ whole_machine = true
 
 - **What it changes.** While the engine waits for its card, berthd refuses every park on that card. The
   engine it drains is stopped instead, and a parked engine is evicted before the grant, whatever its
-  residual. When the engine starts, nothing else holds the card or a RAM copy.
+  residual. When the engine starts, nothing else holds the card or a RAM copy. A `needs_mib` value still
+  has to fit. It does not let the engine share the card with another run.
 - **What it leaves alone.** Engines that switch among themselves (llama-swap, Ollama, ComfyUI) still park
   beside each other. Only a switch to the whole-machine engine stops them.
 
