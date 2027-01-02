@@ -49,6 +49,14 @@ func warmLease(t *testing.T, b *Broker, c *card, engine string, peak uint64, roo
 func warmLeaseAs(t *testing.T, b *Broker, c *card, r Request, root, eng int) *Lease {
 	t.Helper()
 	l := must(t, acquire(b, r))
+	parkGrantedLease(t, b, c, l, r, root, eng)
+	return l
+}
+
+// parkGrantedLease drives an existing grant through a park and releases
+// the waiter that requested the drain.
+func parkGrantedLease(t *testing.T, b *Broker, c *card, l *Lease, r Request, root, eng int) {
+	t.Helper()
 	l.Attach(root)
 	c.set(gpu.Proc{PID: eng, Name: r.Engine + "-engine", Used: r.Needs})
 	b.Tick(context.Background())
@@ -65,7 +73,6 @@ func warmLeaseAs(t *testing.T, b *Broker, c *card, r Request, root, eng int) *Le
 	lw := must(t, w)
 	lw.Release()
 	b.Tick(context.Background())
-	return l
 }
 
 func parkTree(root, eng int) procs.Fake {
@@ -372,6 +379,84 @@ func TestResumeGrantsTheParkedLease(t *testing.T) {
 	}
 }
 
+// A wake keeps the lease but takes a fresh place in line. Neither a
+// promotion nor the reason for the previous wait belongs to this one.
+func TestResumeStartsANewWait(t *testing.T) {
+	for _, mode := range []string{"bump", "age", "message", "immediate"} {
+		t.Run(mode, func(t *testing.T) {
+			b, c, _ := parkSetup(t, parkTree(100, 101), 32*GiB, 0)
+			clk := newMinClock(turnBase)
+			b.nowFn, b.cfg.AgeAfter = clk.now, time.Minute
+			b.Cordon(true)
+			r := Request{Engine: "chat", Priority: Batch, Needs: 8 * GiB}
+			w := acquireW(b, r)
+			first := firstReason(t, w)
+			switch mode {
+			case "bump":
+				if _, err := b.Queue(waiterID(t, b, "chat"), QueueBump, ""); err != nil {
+					t.Fatal(err)
+				}
+			case "age":
+				clk.set(turnBase.Add(time.Minute))
+				b.Tick(t.Context())
+				if len(promoted(eventsOf(b))) != 1 {
+					t.Fatal("chat did not age")
+				}
+			}
+			b.Cordon(false)
+			chat := must(t, w.ch)
+			defer chat.Release()
+			parkGrantedLease(t, b, c, chat, r, 100, 101)
+
+			b.Cordon(mode != "immediate")
+			collisions := b.Status().Counters.CollisionsAvoided
+			join := func(p Priority) *waitAcquire {
+				next := acquireW(b, Request{Engine: "fresh", Priority: p, Needs: 4 * GiB})
+				firstReason(t, next)
+				return next
+			}
+			var fresh *waitAcquire
+			if mode == "bump" {
+				fresh = join(Batch) // same class, earlier arrival
+			}
+			if err := b.Resume("chat", false); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "age" {
+				fresh = join(Interactive) // higher class, later arrival
+			}
+			switch mode {
+			case "bump", "age":
+				if got := strings.Join(queueOrder(b), ","); got != "fresh,chat" {
+					t.Errorf("wake inherited previous %s: order %s", mode, got)
+				}
+			case "message":
+				select {
+				case why := <-chat.Waits():
+					if why != first {
+						t.Errorf("new wait = %q, want %q", why, first)
+					}
+				default:
+					t.Error("missing new wait message for the same cordon")
+				}
+			case "immediate":
+				if got := b.Status().Counters.CollisionsAvoided; got != collisions {
+					t.Errorf("immediate wake counted the old wait again: %d -> %d", collisions, got)
+				}
+			}
+			b.Cordon(false)
+			if fresh != nil {
+				must(t, fresh.ch).Release()
+			}
+			select {
+			case <-chat.Resumed():
+			default:
+				t.Fatal("wake was not granted")
+			}
+		})
+	}
+}
+
 // Park and resume cycle as often as switches need: the resume signal is one
 // token per grant, sent again on the next cycle, and never a closed
 // channel that would double-close on the second one.
@@ -497,6 +582,49 @@ func TestResumeOfAWholeCardEngineDoesNotWaitOnItself(t *testing.T) {
 	}
 }
 
+// A direct client can load a parked engine while its resume waits for
+// another holder. The load may come from a new worker of the same run.
+func TestDirectLoadWhileWaitingToResume(t *testing.T) {
+	for _, pid := range []int{101, 102} {
+		t.Run(strconv.Itoa(pid), func(t *testing.T) {
+			tree := parkTree(100, 101)
+			tree.Parents[102], tree.Starts[102] = 100, 2
+			b, c, _ := parkSetup(t, tree, 16*GiB, 0)
+			l := warmLease(t, b, c, "warm", 8*GiB, 100, 101)
+			defer l.Release()
+			game := must(t, acquire(b, Request{Engine: "game", Priority: Hold, Pinned: true}))
+			id, err := b.ResumeWithID("warm", false)
+			if err != nil || id == 0 {
+				t.Fatal(err)
+			}
+			c.set(gpu.Proc{PID: pid, Name: "worker", Used: b.cfg.ParkResidualMax})
+			b.Tick(t.Context())
+			if st := b.Status(); len(st.Waiting) != 1 || len(st.Squatters) != 0 {
+				t.Errorf("at the residual limit: waiters %v, squatters %v", st.Waiting, st.Squatters)
+			}
+			c.set(gpu.Proc{PID: pid, Name: "worker", Used: 3 * GiB})
+			b.Tick(t.Context())
+			if row := leaseRow(t, b, "warm"); row.State != "active" || row.Used != 3*GiB || len(b.Status().Waiting) != 0 {
+				t.Fatalf("direct load: state %s, used %d, queue %v", row.State, row.Used, queueOrder(b))
+			}
+			select {
+			case <-l.Resumed():
+				l.Awake()
+				wantWake(t, b, id, proto.EvResumed)
+			default:
+				t.Fatal("runner missed the direct load")
+			}
+			game.Release()
+			b.Tick(t.Context())
+			select {
+			case <-l.Resumed():
+				t.Fatal("runner woke again when the hold left")
+			default:
+			}
+		})
+	}
+}
+
 // A resumed lease released while it still waits (the gateway gave up on
 // the wake) leaves the queue: it is never granted afterwards.
 func TestReleasedResumeIsNeverGranted(t *testing.T) {
@@ -610,7 +738,12 @@ func TestParkFailedSaysWhy(t *testing.T) {
 	if ok, why := l.Park(); !ok {
 		t.Fatalf("park refused: %s", why)
 	}
+	id, err := b.ResumeWithID("ninfer", false)
+	if err != nil || id == 0 {
+		t.Fatalf("wake = %d, %v", id, err)
+	}
 	l.ParkFailed("cuda-checkpoint is not on PATH")
+	wantWake(t, b, id, proto.EvRefused)
 	if st := b.Status(); st.Leases[0].State != "draining" {
 		t.Fatalf("state = %s, want draining", st.Leases[0].State)
 	}
@@ -1063,4 +1196,103 @@ func TestFillingModelKeepsLoadHeadroomBesideParked(t *testing.T) {
 	if why := drained(t, comfy); !strings.Contains(why, "Dirk-27B") {
 		t.Fatalf("eviction drain reason %q", why)
 	}
+}
+
+// The gateway probes a server that reports "not parked". An engine can
+// answer the probe with its weights still in RAM, so another client must
+// join a pending resume until the runner confirms that it is awake.
+func TestResumeJoinsTheWakeUntilAwake(t *testing.T) {
+	for _, when := range []string{"queued", "granted"} {
+		t.Run(when, func(t *testing.T) {
+			b, c, _ := parkSetup(t, parkTree(100, 101), 16*GiB, 0)
+			l := warmLease(t, b, c, "vllm", 8*GiB, 100, 101)
+			game := must(t, acquire(b, Request{Engine: "game", Priority: Foreground}))
+			wake, err := b.ResumeWithID("vllm", false)
+			if err != nil || wake == 0 {
+				t.Fatalf("wake = %d, err %v", wake, err)
+			}
+			join := func() {
+				t.Helper()
+				if id, err := b.ResumeWithID("vllm", false); err != nil || id != wake {
+					t.Fatalf("second client got wake %d, err %v, want %d", id, err, wake)
+				}
+			}
+			if when == "queued" {
+				join()
+				if q := b.Status().Waiting; len(q) != 1 || q[0].ID != l.ID() {
+					t.Fatalf("want one wake, got %+v", q)
+				}
+			}
+			game.Release()
+			b.Tick(t.Context())
+			select {
+			case <-l.Resumed():
+			case <-time.After(time.Second):
+				t.Fatal("no wake")
+			}
+			if when == "granted" {
+				join()
+			}
+			l.Awake()
+			if err := b.Resume("vllm", false); !IsNotFound(err) {
+				t.Fatalf("already awake: %v, want not parked", err)
+			}
+			select {
+			case <-l.Resumed():
+				t.Fatal("the runner got a second wake")
+			default:
+			}
+			l.Release()
+		})
+	}
+}
+
+// The wake is still waiting for the card read, so it is not yet in the
+// queue that a training clears. It must still hear the same refusal.
+func TestTrainingCancelsResumeBeforeParkConfirmation(t *testing.T) {
+	b, c, _ := parkSetup(t, parkTree(100, 101), 16*GiB, 0)
+	l := must(t, acquire(b, Request{Engine: "comfyui", Needs: 8 * GiB}))
+	l.Attach(100)
+	c.set(gpu.Proc{PID: 101, Name: "comfyui", Used: 8 * GiB})
+	b.Tick(t.Context())
+	llm := acquireW(b, Request{Engine: "llm", Priority: Foreground})
+	firstReason(t, llm)
+	drained(t, l)
+	if ok, why := l.Park(); !ok {
+		t.Fatal(why)
+	}
+	id, err := b.ResumeWithID("comfyui", false)
+	if err != nil || id == 0 {
+		t.Fatal(err)
+	}
+	train := acquireW(b, Request{Engine: "train", Training: true})
+	firstReason(t, train)
+	if r := <-llm.ch; r.err == nil {
+		t.Fatal("earlier request was granted")
+	}
+	wantWake(t, b, id, proto.EvRefused)
+	l.Parked()
+	c.set(gpu.Proc{PID: 101, Name: "comfyui", Used: 512 << 20})
+	b.Tick(t.Context())
+	must(t, train.ch).Release()
+	b.Tick(t.Context())
+	select {
+	case <-l.Resumed():
+		t.Fatal("a wake refused by training was granted")
+	default:
+	}
+	if st := b.Status(); len(st.Waiting) != 0 || len(st.Leases) != 1 || st.Leases[0].State != "parked" {
+		t.Fatalf("after training: leases %v waiting %v", st.Leases, st.Waiting)
+	}
+}
+
+func wantWake(t *testing.T, b *Broker, id uint64, kind string) {
+	t.Helper()
+	evs, _, _ := b.Events(0, false)
+	for _, ev := range evs {
+		if ev.WakeID == id && ev.Kind == kind {
+			return
+		}
+	}
+	t.Fatalf("wake %d: no %s event", id, kind)
 }

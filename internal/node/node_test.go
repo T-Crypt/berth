@@ -406,3 +406,53 @@ func TestClaimsAndPriorityMergeAcrossCards(t *testing.T) {
 		t.Errorf("engines = %v, want %s", got, want)
 	}
 }
+
+// Reject the whole group before any run can mistake the refusal for a
+// chance to drain mid-job. Even a previous yield must survive a refused end.
+func TestRefusedGroupYieldLeavesOtherRunsAlone(t *testing.T) {
+	events, ids, seq, ledger := Shared()
+	var cards []*Card
+	for i, name := range []string{"gpu0", "gpu1", "gpu2"} {
+		b := broker.New(broker.Config{
+			Card: name, Events: events, IDs: ids, Seq: seq, Ledger: ledger,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}, &card{index: i, total: 24 * gib}, procs.Map{})
+		b.Tick(t.Context())
+		cards = append(cards, &Card{Name: name, B: b})
+	}
+	n, err := New(events, ids, cards...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mini, err := cards[0].B.Acquire(t.Context(), broker.Request{Engine: "mini", Group: "family", Needs: gib}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mini.Release()
+	mini.Attach(100)
+	shares, err := broker.AcquireAll(t.Context(), []*broker.Broker{cards[1].B, cards[2].B}, nil,
+		broker.Request{Engine: "large", Group: "family", Needs: 2 * gib}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range shares {
+		defer l.Release()
+		l.Attach(200)
+	}
+	for _, d := range []time.Duration{time.Minute, 0} {
+		if _, err := n.Yield("mini", 7*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.Yield("family", d); err == nil || !strings.Contains(err.Error(), "several cards") {
+			t.Fatalf("group yield for %v: %v, want a multi-card refusal", d, err)
+		}
+		select {
+		case got := <-mini.Yields():
+			if got != 7*time.Second {
+				t.Errorf("refused group yield for %v replaced mini's yield with %v", d, got)
+			}
+		default:
+			t.Fatal("refused group yield dropped mini's previous yield")
+		}
+	}
+}

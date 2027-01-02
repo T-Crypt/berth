@@ -530,3 +530,129 @@ func TestWakeEndsWithItsRun(t *testing.T) {
 		})
 	}
 }
+
+// A parked engine can answer its model list even when a training holds
+// the card. A refused wake must keep the request away from that engine.
+func TestTrainingStopsWakeAtTheGateway(t *testing.T) {
+	card := &wakeCard{total: 24 << 30}
+	sock, b := parkDaemonWithTree(t, card, 16<<30, procs.Fake{Starts: map[int]uint64{101: 7}})
+	l, err := b.Acquire(t.Context(), broker.Request{Engine: "vllm", Priority: broker.Interactive}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	l.Attach(101)
+	card.set(gpu.Proc{PID: 101, Name: "vllm", Used: 8 << 30})
+	until(t, "measurement", func() bool { return b.Status().Leases[0].Used > 0 })
+	granted := make(chan *broker.Lease, 1)
+	go func() {
+		h, _ := b.Acquire(t.Context(), broker.Request{Engine: "train", Training: true}, nil)
+		granted <- h
+	}()
+	until(t, "drain", func() bool { return b.Status().Leases[0].State == "draining" })
+	if ok, why := l.Park(); !ok {
+		t.Fatal(why)
+	}
+	l.Parked()
+	card.set(gpu.Proc{PID: 101, Name: "vllm", Used: 512 << 20})
+	h := <-granted
+	if h == nil {
+		t.Fatal("training was refused")
+	}
+	defer h.Release()
+
+	var hits atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			hits.Add(1)
+		}
+		fmt.Fprint(w, `{"data":[{"id":"chat"}]}`)
+	}))
+	defer engine.Close()
+	g := &Gateway{Socket: sock, Ready: time.Second, Key: testKey, Log: slogDiscard(),
+		Engines: []config.Engine{{Name: "vllm", Type: "vllm", URL: engine.URL, Park: "hook", Serves: []string{"chat"}}}}
+	gw := httptest.NewServer(g.Handler())
+	defer gw.Close()
+	for _, tc := range []struct {
+		path, body string
+		want       int
+	}{
+		{"/v1/chat/completions", `{"model":"chat","messages":[{"role":"user","content":"hi"}]}`, http.StatusServiceUnavailable},
+		{"/v1/berth/yield", `{"engine":"vllm","end":true}`, http.StatusConflict},
+	} {
+		r := call(t, "POST", gw.URL+tc.path, tc.body)
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || r.StatusCode != tc.want || !strings.Contains(string(body), "locked for training by train") {
+			t.Errorf("%s: %d %s, %v", tc.path, r.StatusCode, body, err)
+		}
+	}
+	if hits.Load() != 0 || len(b.Status().Waiting) != 0 {
+		t.Errorf("forwarded %d requests and left %v queued", hits.Load(), b.Status().Waiting)
+	}
+}
+
+// A sleeping engine can stay in berthd's live list and answer probes
+// throughout its wake. Both routes must still wait for the runner.
+func TestListedEngineWaitsForAwake(t *testing.T) {
+	for _, kind := range []string{"vllm", "comfyui"} {
+		t.Run(kind, func(t *testing.T) {
+			b := broker.New(broker.Config{Log: slogDiscard(), JuggleWindow: -1},
+				&wakeCard{total: 24 << 30}, procs.Fake{Starts: map[int]uint64{100: 7}})
+			b.Tick(t.Context())
+			game, err := b.Acquire(t.Context(), broker.Request{Engine: "game", Pinned: true}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := b.Reattach(broker.Request{Engine: kind, Needs: 8 << 30, Parked: true}, 100, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Release()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"data":[{"id":"m"}],"queue_running":[],"queue_pending":[]}`)
+			}))
+			defer srv.Close()
+			check := func(phase string, live bool) {
+				t.Helper()
+				st := b.Status()
+				st.Engines = []proto.Engine{{Name: kind, Type: kind, URL: srv.URL, Up: true}}
+				g := &Gateway{Socket: statusDaemon(t, st), Engines: []config.Engine{
+					{Name: kind, Type: kind, URL: srv.URL, Park: "hook", Serves: []string{"m"}},
+				}}
+				var got target
+				var ok bool
+				if kind == "comfyui" {
+					got, ok = g.comfyTarget(t.Context(), true)
+				} else {
+					got, ok = g.resolve(t.Context(), "m", "")
+				}
+				if !ok || got.live != live || (!live && got.engine == nil) {
+					t.Errorf("%s: target %+v, ok %v, want live %v", phase, got, ok, live)
+				}
+				if kind == "vllm" {
+					g.Engines[0].Serves = nil // listed by the engine alone
+					got, ok = g.resolve(t.Context(), "m", "")
+					if !ok || got.live != live || (!live && got.engine == nil) {
+						t.Errorf("%s, listed only: target %+v, ok %v, want live %v", phase, got, ok, live)
+					}
+				}
+			}
+			check("parked", false)
+			if err := b.Resume(kind, false); err != nil {
+				t.Fatal(err)
+			}
+			check("queued", false)
+			game.Release()
+			b.Tick(t.Context())
+			select {
+			case <-l.Resumed():
+			default:
+				t.Fatal("not granted")
+			}
+			check("granted", false)
+			l.Awake()
+			check("awake", true)
+		})
+	}
+}

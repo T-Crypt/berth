@@ -89,6 +89,7 @@ func (b *Broker) Status() proto.Status {
 			Window:   l.window.String(),
 			Booking:  l.booking,
 			Training: l.training,
+			Waking:   l.wakeID != 0 && (l.state == parking || l.state == waiting || l.state == active),
 		}
 		if l.state == parked {
 			pl.ParkedSince = parkedAge(l, now)

@@ -9,8 +9,11 @@ package broker
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/T-Crypt/berth/internal/gpu"
 	"github.com/T-Crypt/berth/internal/proto"
@@ -95,5 +98,79 @@ func TestParkOffRefusesAndEvictsAndOnRestores(t *testing.T) {
 
 	if got := b.SetParkOff(false); len(got) != 0 || b.ParkOff() {
 		t.Fatalf("park on = %v (off %v)", got, b.ParkOff())
+	}
+}
+
+// A queued wake still belongs to the parked runner. Once it is asked
+// to stop, freeing the card must not deliver a resume as well.
+func TestStopWhileWaitingToWake(t *testing.T) {
+	for _, kind := range []string{"stop", "unpark", "ttl", "whole machine", "whole machine outside hours"} {
+		t.Run(kind, func(t *testing.T) {
+			b, c, _ := parkSetup(t, parkTree(100, 101), 32*GiB, 0)
+			clk := newMinClock(at2330)
+			b.nowFn = clk.now
+			adj := adjs(b, map[int]int{100: 0})
+			l := warmLeaseAs(t, b, c, Request{Engine: "vllm", Needs: 8 * GiB, Window: night}, 100, 101)
+			game := must(t, acquire(b, Request{Engine: "game", Priority: Hold, Pinned: true}))
+			id, err := b.ResumeWithID("vllm", false)
+			if err != nil || id == 0 {
+				t.Fatal(err)
+			}
+			if !slices.Contains(queueOrder(b), "vllm") {
+				t.Fatal("wake did not queue")
+			}
+			switch kind {
+			case "stop":
+				if ids, err := b.Stop("vllm"); err != nil || !slices.Equal(ids, []string{l.ID()}) {
+					t.Fatalf("stop = %v, %v", ids, err)
+				}
+			case "unpark":
+				if ids := b.Unpark("vllm"); !slices.Equal(ids, []string{l.ID()}) {
+					t.Fatalf("unpark = %v", ids)
+				}
+			case "ttl":
+				b.cfg.ParkTTL = time.Minute
+				clk.set(at2330.Add(2 * time.Minute))
+				b.Tick(t.Context())
+			default:
+				// The whole-machine request drains the parked runner, then
+				// gives up before it stops. A release may schedule between
+				// ticks, including just as the runner's window closes.
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				_, err := b.Acquire(ctx, Request{Engine: "whole", WholeMachine: true, Priority: Foreground, Wait: time.Second}, func(string) {
+					if kind == "whole machine outside hours" {
+						clk.set(at0730)
+					}
+					game.Release()
+					cancel()
+				})
+				if !errors.Is(err, ErrRefused) {
+					t.Fatalf("whole machine = %v", err)
+				}
+			}
+			drainReason(t, l)
+			wantWake(t, b, id, proto.EvRefused)
+			if q := queueOrder(b); len(q) != 0 {
+				t.Fatalf("after drain, queue = %v", q)
+			}
+			if adj[100] != parkedOOMScoreAdj {
+				t.Fatalf("evicted runner's oom_score_adj = %d", adj[100])
+			}
+			if kind == "stop" {
+				l.DrainRefused("still busy")
+				if row := leaseRow(t, b, "vllm"); row.State != "parked" || row.Waking {
+					t.Fatalf("refused stop: %+v", row)
+				}
+			}
+			game.Release()
+			clk.set(at2330.Add(24 * time.Hour))
+			b.Tick(t.Context())
+			select {
+			case <-l.Resumed():
+				t.Fatal("resumed a runner that was told to stop")
+			default:
+			}
+		})
 	}
 }

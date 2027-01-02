@@ -55,6 +55,9 @@ func (l *Lease) ParkFailed(why string) {
 	if why != "" {
 		detail = "park failed: " + why + "; stopping it instead"
 	}
+	if l.l.wakeID != 0 {
+		l.b.refuseWake(l.l, detail)
+	}
 	l.b.log.Warn("park failed", "lease", l.l.id, "engine", l.l.engine, "why", why)
 	l.b.emit(proto.Event{Kind: proto.EvParkRefused, Lease: l.l.id, Engine: l.l.engine, Detail: detail})
 }
@@ -375,12 +378,22 @@ func (b *Broker) parkingTick(key string, l *lease, now time.Time, read uint64) {
 		b.log.Info("parked", "lease", key, "engine", l.engine, "footprint", sizeHuman(foot), "residual", sizeHuman(l.used()))
 		b.emit(proto.Event{Kind: proto.EvParked, Lease: key, Engine: l.engine, Bytes: foot,
 			Detail: fmt.Sprintf("residual %s", sizeHuman(l.used()))})
+		if l.wakeID != 0 {
+			if b.refuseWithID(Request{Engine: l.engine, Needs: l.needs}, l.wakeID) == nil {
+				b.queueResume(l)
+			} else {
+				l.wakeID = 0
+			}
+		}
 		return
 	}
 	if now.Sub(l.parkedCall) > b.cfg.ReleaseGrace {
 		// The park did not free the card: stop the engine as any drain.
 		l.state = draining
 		msg := "park did not free the card"
+		if l.wakeID != 0 {
+			b.refuseWake(l, msg)
+		}
 		select {
 		case l.drainCh <- Drain{Reason: msg}:
 		default:
@@ -391,7 +404,7 @@ func (b *Broker) parkingTick(key string, l *lease, now time.Time, read uint64) {
 }
 
 // parkedTick catches a parked engine that loaded back onto the card with
-// no resume: a client sent it work directly. It holds the card again, so
+// no grant: a client sent it work directly. It holds the card again, so
 // its lease is active again and its runner hears the wake as a resume;
 // the next drain parks it again, where an eviction would stop it as an
 // oversized residual. Called with b.mu held, from Tick.
@@ -399,9 +412,20 @@ func (b *Broker) parkedTick(key string, l *lease, now time.Time) {
 	if l.used() <= b.cfg.ParkResidualMax {
 		return
 	}
+	how := "without a resume"
+	if l.awaitingGrant() {
+		// The driver already sees the load. Leaving its wake in the
+		// queue would grant it again when the other holder leaves.
+		b.queue = slices.DeleteFunc(b.queue, func(w *lease) bool { return w == l })
+		l.resumed = false
+		how = "before its queued resume was granted"
+	}
 	l.state = active
 	l.granted = now
 	l.grantedN = b.order()
+	if l.wakeID == 0 {
+		l.wakeID = l.grantedN
+	}
 	b.oomRestore(l)
 	select {
 	case l.resumeCh <- struct{}{}:
@@ -409,8 +433,8 @@ func (b *Broker) parkedTick(key string, l *lease, now time.Time) {
 	}
 	b.log.Warn("parked engine loaded back onto the card", "lease", key, "engine", l.engine, "holding", sizeHuman(l.used()))
 	b.emit(proto.Event{Kind: proto.EvUnparked, Lease: key, Engine: l.engine, Bytes: l.used(),
-		Detail: fmt.Sprintf("%s loaded %s back onto the card while parked, without a resume (a client used it directly)",
-			l.engine, sizeHuman(l.used()))})
+		Detail: fmt.Sprintf("%s loaded %s back onto the card while parked, %s (a client used it directly)",
+			l.engine, sizeHuman(l.used()), how)})
 }
 
 // evictParked asks the eviction table which parked engines to stop this
@@ -420,7 +444,7 @@ func (b *Broker) parkedTick(key string, l *lease, now time.Time) {
 func (b *Broker) evictParked(now time.Time) {
 	var entries []park.Parked
 	for _, l := range b.leases {
-		if l.state == parked {
+		if l.stillParked() {
 			entries = append(entries, park.Parked{Name: l.id, Bytes: b.ramOf(l), Since: l.parkedAt, TTL: l.parkTTL})
 		}
 	}
@@ -436,7 +460,7 @@ func (b *Broker) evictParked(now time.Time) {
 	}, b.cfg.MemPressure(), b.cfg.ParkPressure, now, b.cfg.ParkTTL)
 	for _, name := range names {
 		l, ok := b.leases[name]
-		if !ok || l.state != parked {
+		if !ok || !l.stillParked() {
 			continue
 		}
 		why := "the memory pressure is high"
@@ -462,7 +486,7 @@ func (b *Broker) evict(l *lease, why string) {
 
 // evictNow also serves an explicit unpark, which can retry immediately.
 func (b *Broker) evictNow(l *lease, why string) {
-	l.beginDrain()
+	b.markDraining(l)
 	select {
 	case l.drainCh <- Drain{Reason: "evicted: " + why}:
 	default:
@@ -474,44 +498,86 @@ func (b *Broker) evictNow(l *lease, why string) {
 // Resume puts the engine's parked lease back in the queue at its own
 // priority, keeping the runner's connection. The runner hears
 // OpGranted{Resume: true} when the grant lands. switched marks a person's
-// switch, as Request.Switched does.
+// switch, as Request.Switched does. A second client joins the same wake
+// until the runner confirms it can serve requests again.
 func (b *Broker) Resume(engine string, switched bool) error {
 	_, err := b.ResumeWithID(engine, switched)
 	return err
 }
 
-// ResumeWithID also returns the wake's place in the node's arrival sequence.
+// ResumeWithID also returns a shared ID for this wake, even before a
+// card read confirms the park and the wake can join the queue.
 // Capture it under the queue lock, before a drop or another wake can intervene.
 func (b *Broker) ResumeWithID(engine string, switched bool) (uint64, error) {
+	return b.resume(engine, switched, true)
+}
+
+// ResumeLegacy queues for clients that treat every refusal as permission
+// to start or probe the engine.
+func (b *Broker) ResumeLegacy(engine string, switched bool) (uint64, error) {
+	return b.resume(engine, switched, false)
+}
+
+func (b *Broker) resume(engine string, switched, checkAdmission bool) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, l := range b.leases {
-		if l.state != parked || (l.engine != engine && l.key() != engine) {
+		if l.engine != engine && l.key() != engine {
 			continue
 		}
-		l.state = waiting
-		l.resumed = true
-		l.switched = switched
-		b.oomRestore(l)
-		l.lostTo, l.lostWhy = "", ""
-		l.arrived = b.now()
-		l.arrivedN = b.order()
-		l.wakeID = l.arrivedN
-		// The waits from before the park are stale; the runner hears
-		// only what happens from here.
-		for {
-			select {
-			case <-l.waitCh:
-				continue
-			default:
+		if l.wakeID != 0 && (l.awaitingGrant() || l.state == active || l.state == parking) {
+			id := l.wakeID
+			if switched {
+				if l.awaitingGrant() {
+					b.switchWaiter(l)
+				} else if l.state == parking {
+					l.switched = true
+				}
 			}
-			break
+			return id, nil
 		}
-		b.queue = append(b.queue, l)
+		if l.state != parked && l.state != parking {
+			continue
+		}
+		if checkAdmission {
+			if err := b.refuse(Request{Engine: l.engine, Needs: l.needs}); err != nil {
+				return 0, err
+			}
+		}
+		id := b.order()
+		l.wakeID, l.switched = id, switched
+		if l.state == parking {
+			return id, nil
+		}
+		b.queueResume(l)
 		b.schedule(b.now())
-		return l.wakeID, nil
+		return id, nil
 	}
 	return 0, notFound(engine + " is not parked")
+}
+
+// queueResume puts a parked lease back in line. The caller holds b.mu
+// and schedules the queue after the transition.
+func (b *Broker) queueResume(l *lease) {
+	l.state = waiting
+	l.resumed = true
+	// Bumps, aging and a wait reason belong to one trip through the queue.
+	l.bumpedN, l.aged, l.lastWait = 0, false, ""
+	b.oomRestore(l)
+	l.lostTo, l.lostWhy = "", ""
+	l.arrived = b.now()
+	l.arrivedN = b.order()
+	// The waits from before the park are stale; the runner hears
+	// only what happens from here.
+	for {
+		select {
+		case <-l.waitCh:
+			continue
+		default:
+		}
+		break
+	}
+	b.queue = append(b.queue, l)
 }
 
 // besideLine is the note a grant beside parked engines carries.

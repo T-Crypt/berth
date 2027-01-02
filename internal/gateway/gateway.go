@@ -360,12 +360,20 @@ func (g *Gateway) engineAuth(entry *config.Engine, r *http.Request) {
 	}
 }
 
-// live is every engine the node reads that is up, configured or discovered.
-func (g *Gateway) live() []proto.Engine {
-	if st := g.nodeStatus(); st != nil {
-		return st.Engines
+// advertised reads the engines from the same status as their leases.
+func advertised(st *proto.Status) []proto.Engine {
+	if st == nil {
+		return nil
 	}
-	return nil
+	return st.Engines
+}
+
+// A model list or a ComfyUI queue may answer throughout a park and wake.
+// Match the engine itself: a model behind llama-swap wakes at its own front.
+func needsWake(st *proto.Status, name string) bool {
+	return slices.ContainsFunc(st.Leases, func(l proto.Lease) bool {
+		return l.Engine == name && (l.State == "parked" || l.Waking)
+	})
 }
 
 // nodeStatus is berthd's whole view, or nil when it does not answer.
@@ -475,28 +483,43 @@ func (g *Gateway) engineOn(st *proto.Status, name, card string) bool {
 	return e != nil && st != nil && slices.Contains(node.CardsOf(st, e.GPU), card)
 }
 
+func servesModel(e *config.Engine, model string) bool {
+	return slices.Contains(e.Serves, model) || e.Aliases[model] != ""
+}
+
 // resolve finds the engine for model, on card when one is named: an engine
 // that is up and lists it first (it loads the model itself, under its own
 // leases), else a configured engine that serves it and can be started.
 func (g *Gateway) resolve(ctx context.Context, model, card string) (target, bool) {
 	st := g.nodeStatus()
-	for _, e := range g.live() {
-		// A parked engine answers its list with the weights in RAM; the
-		// resume, not the list, says when it may be proxied.
-		if e.Up && g.engineOn(st, e.Name, card) && !fit.Parked(st, e.Name) && !fit.Leaving(st, e.Name) {
-			t := target{url: e.URL, live: true}
-			name := model
-			if entry := g.engineEntry(t); entry != nil && entry.Aliases[model] != "" {
-				name = entry.Aliases[model]
+	var waking []*config.Engine
+	for _, e := range advertised(st) {
+		if !e.Up || !g.engineOn(st, e.Name, card) || fit.Leaving(st, e.Name) {
+			continue
+		}
+		t := target{url: e.URL, live: true}
+		entry := g.engineEntry(t)
+		if needsWake(st, e.Name) {
+			// A running engine may list a model outside its configured
+			// serves. Keep it as a candidate, behind any ready copy.
+			if entry != nil && parks(entry) && !servesModel(entry, model) &&
+				slices.Contains(g.listed(ctx, e.URL), model) {
+				waking = append(waking, entry)
 			}
-			if slices.Contains(g.listed(ctx, e.URL), name) {
-				return t, true
-			}
+			continue
+		}
+		name := model
+		if entry != nil && entry.Aliases[model] != "" {
+			name = entry.Aliases[model]
+		}
+		if slices.Contains(g.listed(ctx, e.URL), name) {
+			return t, true
 		}
 	}
 	var serving []*config.Engine
 	for i := range g.Engines {
-		if e := &g.Engines[i]; g.engineOn(st, e.Name, card) && (slices.Contains(e.Serves, model) || e.Aliases[model] != "") {
+		e := &g.Engines[i]
+		if g.engineOn(st, e.Name, card) && (servesModel(e, model) || slices.Contains(waking, e)) {
 			serving = append(serving, e)
 		}
 	}
@@ -522,7 +545,7 @@ func notServed(w http.ResponseWriter, model, card string, anthropic bool) {
 func (g *Gateway) catalog(ctx context.Context, card string) []string {
 	st := g.nodeStatus()
 	seen := map[string]bool{}
-	for _, e := range g.live() {
+	for _, e := range advertised(st) {
 		if e.Up && g.engineOn(st, e.Name, card) {
 			for _, m := range g.listed(ctx, e.URL) {
 				seen[m] = true
@@ -1012,7 +1035,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		req.Model = entry.Aliases[req.Model]
 		body = rewriteModel(body, req.Model)
 	}
-	if !g.preflight(r.Context(), w, t, req.Model, body, g.live(), anthropic) {
+	if !g.preflight(r.Context(), w, t, req.Model, body, advertised(g.nodeStatus()), anthropic) {
 		return
 	}
 	preamble := false
@@ -1218,7 +1241,7 @@ func (g *Gateway) startFailed(ctx context.Context, w http.ResponseWriter, engine
 func (g *Gateway) comfyTarget(ctx context.Context, prompt bool) (target, bool) {
 	if st := g.nodeStatus(); st != nil {
 		for _, e := range st.Engines {
-			if !e.Up || e.Type != "comfyui" || fit.Parked(st, e.Name) || !g.comfyAnswers(ctx, e.URL) {
+			if !e.Up || e.Type != "comfyui" || needsWake(st, e.Name) || !g.comfyAnswers(ctx, e.URL) {
 				continue
 			}
 			if prompt && fit.Leaving(st, e.Name) {

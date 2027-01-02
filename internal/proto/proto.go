@@ -91,7 +91,12 @@ const (
 	// lease goes back to draining and the runner runs the stop ladder.
 	// OpResume: any client puts a parked engine back on the card at its
 	// own priority; the runner hears OpGranted{Resume: true} when it is
-	// granted, or the resuming client gets OpRefused when it is not parked.
+	// granted. Other clients join this wake through OpAwake. A client gets
+	// OpRefused if the engine is neither parked nor waking.
+	// With CheckAdmission the client also accepts a refusal for a parked
+	// engine. Parked on OpRefused distinguishes it from a missing park.
+	// A resume during a park waits for the driver to confirm the park.
+	// A wake already in the queue keeps its place.
 	// OpAwake: the runner's resume finished and the engine answers its
 	// probe again; the daemon pushes lease.resumed for the harbor's warm
 	// badge and for a gateway that waits for the wake before proxying.
@@ -255,12 +260,16 @@ type Msg struct {
 	Holders []Holder `json:"holders,omitempty"`
 	// Resume is set on an OpGranted that hands a parked lease the card
 	// back, so the runner knows to call the adapter's resume instead of
-	// starting anything. On the OpYield reply to an end, it says the end
-	// queued a parked engine, whose lease.resumed is still to come.
+	// starting anything. On the OpYield reply to an end, it says that a
+	// wake is pending and the caller must wait for lease.resumed.
 	Resume bool `json:"resume,omitempty"`
 	// WakeID ties a successful resume or yield end to its wake events.
 	// A parked lease can be queued, dropped and queued again under one lease ID.
 	WakeID uint64 `json:"wake_id,omitempty"`
+
+	// CheckAdmission lets the daemon refuse a blocked wake up front.
+	// Older gateways treat any refusal as an engine they may probe.
+	CheckAdmission bool `json:"check_admission,omitempty"`
 	// Lending (the OpLend / OpLent / OpLendFailed / OpReturn* ops). Needs
 	// carries the bytes to give on OpLend and what the engine gave on OpLent;
 	// Free is the card's driver free figure in MiB and GPU its PCI address,
@@ -652,6 +661,9 @@ type Lease struct {
 	// ParkedSince is how long the engine has been parked, in seconds; 0
 	// when it is not parked.
 	ParkedSince float64 `json:"parked_since,omitempty"`
+	// Waking lasts from a queued resume until the runner confirms Awake.
+	// An active lease can still be loading its weights.
+	Waking bool `json:"waking,omitempty"`
 	// TurnS is the seconds of the lease's minimum turn left; 0 when the
 	// lease has no turn or it has run out.
 	TurnS float64 `json:"turn_s,omitempty"`

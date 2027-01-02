@@ -119,7 +119,7 @@ func askResume(ctx context.Context, sock, engine string) error {
 	if d, ok := ctx.Deadline(); ok {
 		_ = raw.SetDeadline(d)
 	}
-	if err := conn.Send(proto.Msg{Op: proto.OpResume, Engine: engine}); err != nil {
+	if err := conn.Send(proto.Msg{Op: proto.OpResume, Engine: engine, CheckAdmission: true}); err != nil {
 		return err
 	}
 	m, err := conn.Recv()

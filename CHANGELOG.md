@@ -22,6 +22,10 @@ has a matching GitHub release whose body comes from its section below.
 - A streamed request that started its engine now gets an error event when the engine then refuses
   it or drops the connection. Before, the stream ended with no error, which an SDK reads as an
   empty answer. (#382)
+- Concurrent resumes and the end of a yield now wait for the same
+  runner to finish waking, including while a park is being confirmed.
+  A refused or stopped wake no longer leaves a stale grant or lets
+  the gateway send a request before the engine is ready.
 - `berth stop --wait` reports a refused drain and exits 1 when the model keeps its lease.
 - `berth stop --wait` now waits for every card of a split model and reports the lease stuck if any share is stuck.
 - `berth stop` now stops a running engine that supports parking instead of leaving it in RAM.

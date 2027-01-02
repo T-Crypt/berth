@@ -6,6 +6,7 @@ package server
 import (
 	"log/slog"
 
+	"github.com/T-Crypt/berth/internal/broker"
 	"github.com/T-Crypt/berth/internal/node"
 	"github.com/T-Crypt/berth/internal/proto"
 )
@@ -27,7 +28,11 @@ func yield(conn *proto.Conn, log *slog.Logger, req proto.Msg, n *node.Node) {
 	// lease.resumed before the job may load onto the card again.
 	var wakeID uint64
 	if req.Yield == 0 {
-		wakeID, _ = n.ResumeWithID(req.Engine, false)
+		wakeID, err = n.ResumeWithID(req.Engine, false)
+		if err != nil && !broker.IsNotFound(err) {
+			reply(conn, log, proto.Msg{Op: proto.OpRefused, Reason: err.Error()})
+			return
+		}
 	}
 	reply(conn, log, proto.Msg{Op: proto.OpYield, Engine: req.Engine, Yield: req.Yield, Leases: ids, Resume: wakeID != 0, WakeID: wakeID})
 }

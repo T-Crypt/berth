@@ -310,23 +310,11 @@ func (n *Node) EndBatch(engine string) bool {
 // Yield tells engine's runs on every card that its job yielded the card for
 // d, or took it back (d <= 0), and answers the leases it told.
 func (n *Node) Yield(engine string, d time.Duration) ([]string, error) {
-	var ids []string
-	var first error
-	for _, c := range n.cards {
-		got, err := c.B.Yield(engine, d)
-		switch {
-		case err != nil && !broker.IsNotFound(err):
-			return nil, err
-		case err != nil:
-			first = cmpErr(first, err)
-			continue
-		}
-		ids = append(ids, got...)
+	cards := make([]*broker.Broker, len(n.cards))
+	for i, c := range n.cards {
+		cards[i] = c.B
 	}
-	if len(ids) == 0 {
-		return nil, first
-	}
-	return ids, nil
+	return broker.YieldAll(cards, engine, d)
 }
 
 // Unpark evicts engine's parked leases ("" = every one) on every card.
@@ -369,9 +357,18 @@ func (n *Node) Resume(engine string, switched bool) error {
 
 // ResumeWithID returns the ID of the wake the caller should wait for.
 func (n *Node) ResumeWithID(engine string, switched bool) (uint64, error) {
+	return n.resume(engine, switched, (*broker.Broker).ResumeWithID)
+}
+
+// ResumeLegacy serves an OpResume without CheckAdmission.
+func (n *Node) ResumeLegacy(engine string, switched bool) (uint64, error) {
+	return n.resume(engine, switched, (*broker.Broker).ResumeLegacy)
+}
+
+func (n *Node) resume(engine string, switched bool, ask func(*broker.Broker, string, bool) (uint64, error)) (uint64, error) {
 	var first error
 	for _, c := range n.cards {
-		id, err := c.B.ResumeWithID(engine, switched)
+		id, err := ask(c.B, engine, switched)
 		if err == nil || !broker.IsNotFound(err) {
 			return id, err
 		}

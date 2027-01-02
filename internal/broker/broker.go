@@ -454,6 +454,12 @@ func (l *lease) awaitingGrant() bool {
 	return l.state == waiting && l.resumed
 }
 
+// stillParked includes a runner waiting for a wake grant. Until that
+// grant it can still be evicted and holds only its residual on the card.
+func (l *lease) stillParked() bool {
+	return l.state == parked || l.awaitingGrant()
+}
+
 // inTurn is whether l is inside its minimum turn: granted, and younger
 // than the turn, by the broker's clock (a duration from the grant, not
 // an order among leases).
@@ -1095,10 +1101,10 @@ func (b *Broker) Tick(ctx context.Context) {
 		// its lease back without the wrapper's disconnect. One the reaper
 		// released is on its way out, so it skips the park tick.
 		b.reapAttached(key, l, now)
-		switch l.state {
-		case parking:
+		switch {
+		case l.state == parking:
 			b.parkingTick(key, l, now, read)
-		case parked:
+		case l.state == parked || l.awaitingGrant():
 			b.parkedTick(key, l, now)
 		}
 		// A lending holder stays active, so its lend is watched here: the
@@ -1219,7 +1225,7 @@ func (l *lease) ownsNew() bool {
 	case active, draining, parking, parked, releasing:
 		return true
 	}
-	return false
+	return l.awaitingGrant()
 }
 
 // runFor finds the unprotected run a process descends from, if any.
@@ -1336,7 +1342,15 @@ func (b *Broker) schedule(now time.Time) {
 		later = append(later, w)
 		return true
 	})
-	defer func() { b.queue = append(b.queue, later...) }()
+	defer func() {
+		// A waiter for the whole machine can drain a queued wake even
+		// while it is out of line. Do not put it back after the drain.
+		for _, w := range later {
+			if w.state == waiting {
+				b.queue = append(b.queue, w)
+			}
+		}
+	}()
 	for _, w := range later {
 		b.setWait(w, fmt.Sprintf("outside its window %s; opens in %s", w.window, opensIn(w.window.Opens(now))))
 	}
@@ -1417,6 +1431,20 @@ func (l *lease) coolingDown(now time.Time) bool {
 	return (l.state == active || l.state == parked) && l.drainRetryAt.After(now)
 }
 
+// markDraining withdraws a parked runner's queued wake before it hears
+// the drain. It must not also get a grant if the card frees up before
+// the runner stops. Its lease stays until the usual release. b.mu held.
+func (b *Broker) markDraining(l *lease) {
+	if l.awaitingGrant() {
+		b.queue = slices.DeleteFunc(b.queue, func(w *lease) bool { return w == l })
+		b.refuseQueued(l, l.engine+" stopped while waiting to wake")
+	}
+	if l.state == parking && l.wakeID != 0 {
+		b.refuseWake(l, l.engine+" stopped before its park completed")
+	}
+	l.beginDrain()
+}
+
 // drain asks a holder to give the card back: its runner hears OpDrain with
 // why and stops the engine at the boundary it names (a slot, a job), never
 // mid-request. why is what the holder and the event stream read, so it names
@@ -1430,7 +1458,7 @@ func (b *Broker) drain(l *lease, why string, maxWait time.Duration) {
 		// spin the drain loop.
 		return
 	}
-	l.beginDrain()
+	b.markDraining(l)
 	l.drainMax = maxWait
 	// Its memory goes with the drain: an open lend is dropped, and
 	// never asked back, since the borrower still holds it (rule 2).
@@ -1568,7 +1596,7 @@ func (b *Broker) setWait(w *lease, reason string) {
 // else whichever is larger of what it asked for and what it
 // holds, less the memory a confirmed lend gave to a borrower.
 func (b *Broker) budget(l *lease) uint64 {
-	if l.state == parking || l.state == parked || l.awaitingGrant() {
+	if l.state == parking || l.stillParked() {
 		// A parked engine cannot load anything more; what it counts for
 		// is the residual it still measures on the card, never promised
 		// free until the driver shows it gone. A resumed lease that is
@@ -1821,7 +1849,7 @@ func (b *Broker) evaluate(w *lease, now time.Time) (bool, string, []*lease) {
 	var keptWhy string
 	for _, h := range hs {
 		switch {
-		case h.state == parked || h.awaitingGrant():
+		case h.stillParked():
 			warm = append(warm, h)
 		case h.state != active:
 			// Draining, releasing, stuck, and parking: a parking engine is
@@ -2384,6 +2412,12 @@ func (b *Broker) lockedFor(engine string) string {
 // training arrives. b.mu must be held.
 func (b *Broker) lockOut(t *lease) {
 	why := b.lockedFor(t.engine)
+	// A wake can be waiting for the card to confirm a park.
+	for _, l := range b.leases {
+		if l.state == parking && l.wakeID != 0 {
+			b.refuseWake(l, why)
+		}
+	}
 	b.queue = slices.DeleteFunc(b.queue, func(w *lease) bool {
 		if w.training {
 			return false
@@ -2414,6 +2448,11 @@ func (b *Broker) refuseQueued(w *lease, why string) {
 // refuse is why r can never be granted on this card, nil when it can be.
 // b.mu must be held.
 func (b *Broker) refuse(r Request) error {
+	return b.refuseWithID(r, 0)
+}
+
+// A wake accepted during a park can still be refused when it joins the queue.
+func (b *Broker) refuseWithID(r Request, wakeID uint64) error {
 	why := ""
 	lock := b.lockedBy(b.now())
 	switch limit := sat(b.snap.Total, b.cfg.Reserve); {
@@ -2429,7 +2468,7 @@ func (b *Broker) refuse(r Request) error {
 		return nil
 	}
 	b.counters.Refused++
-	b.emit(proto.Event{Kind: proto.EvRefused, Engine: r.Engine, Bytes: r.Needs, Detail: why})
+	b.emit(proto.Event{Kind: proto.EvRefused, WakeID: wakeID, Engine: r.Engine, Bytes: r.Needs, Detail: why})
 	return fmt.Errorf("%w: %s", ErrRefused, why)
 }
 
