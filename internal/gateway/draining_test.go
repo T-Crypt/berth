@@ -109,3 +109,76 @@ func TestGatewayHoldsARequestWhileItsEngineDrains(t *testing.T) {
 		t.Fatalf("the engine served %d request(s), want 1", n)
 	}
 }
+
+// ComfyUI answers /queue while returning its card. A job sent then
+// could arrive after the runner found the previous job's boundary.
+func TestComfyPromptWaitsForLease(t *testing.T) {
+	for _, state := range []string{"draining", "parking", "releasing"} {
+		t.Run(state, func(t *testing.T) {
+			var posts atomic.Int32
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/queue":
+					fmt.Fprint(w, `{"queue_running":[],"queue_pending":[]}`)
+				case "/prompt":
+					posts.Add(1)
+					fmt.Fprint(w, `{"prompt_id":"job"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer engine.Close()
+			// The job belongs to the same worker as the UI, even when
+			// another copy answers during the drain.
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, `{"prompt_id":"other"}`)
+			}))
+			defer other.Close()
+			var st atomic.Pointer[proto.Status]
+			set := func(s string) {
+				st.Store(&proto.Status{
+					Engines: []proto.Engine{
+						{Name: "paint", Type: "comfyui", URL: engine.URL, Up: true},
+						{Name: "other", Type: "comfyui", URL: other.URL, Up: true},
+					},
+					Leases: []proto.Lease{{ID: "paint-1", Engine: "paint", State: s}},
+				})
+			}
+			set(state)
+			g := &Gateway{Socket: liveStatusDaemon(t, &st), Key: testKey, Engines: []config.Engine{
+				{Name: "paint", Type: "comfyui", URL: engine.URL},
+				{Name: "other", Type: "comfyui", URL: other.URL},
+			}}
+			gw := httptest.NewServer(g.Handler())
+			defer gw.Close()
+			defer set("active")
+			req := httptest.NewRequestWithContext(t.Context(), "POST", "/prompt", strings.NewReader(`{"prompt":{}}`))
+			done := make(chan string, 1)
+			go func() {
+				w := httptest.NewRecorder()
+				g.comfyPrompt(w, req, false)
+				done <- w.Body.String()
+			}()
+			select {
+			case body := <-done:
+				t.Fatalf("prompt answered while %s: %s", state, body)
+			case <-time.After(leavingEvery):
+			}
+			if n := posts.Load(); n != 0 {
+				t.Fatalf("got %d prompts while %s", n, state)
+			}
+			if body := readAll(call(t, "GET", gw.URL+"/queue", "")); !strings.Contains(body, "queue_running") {
+				t.Fatalf("queue unavailable while %s: %s", state, body)
+			}
+			set("active")
+			select {
+			case body := <-done:
+				if !strings.Contains(body, `"prompt_id":"job"`) || posts.Load() != 1 {
+					t.Fatalf("after the lease settled: %s, posts %d", body, posts.Load())
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("prompt never went through")
+			}
+		})
+	}
+}

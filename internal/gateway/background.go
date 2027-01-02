@@ -29,12 +29,17 @@ const DefaultIdleAfter = 60 * time.Second
 // card has been free for its idle_after.
 func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 	var bg []*config.Engine
+	var queue bool
 	for i := range g.Engines {
-		if g.Engines[i].Background {
-			bg = append(bg, &g.Engines[i])
+		e := &g.Engines[i]
+		if e.Background {
+			bg = append(bg, e)
+		}
+		if queuesComfy(e) {
+			queue = true
 		}
 	}
-	if len(bg) == 0 && g.queueingComfy() == nil {
+	if len(bg) == 0 && !queue {
 		return
 	}
 	if every <= 0 {
@@ -51,15 +56,18 @@ func (g *Gateway) Background(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C:
 		}
-		st := g.nodeStatus()
 		// Work someone asked for while the card was out of reach goes
 		// first, as soon as the card is free, before any background engine.
-		if q := g.queueingComfy(); q != nil && fit.CardFree(node.View(st, q.GPU)) && g.submitting.CompareAndSwap(false, true) {
+		if queue && g.submitting.CompareAndSwap(false, true) {
 			go func() {
 				defer g.submitting.Store(false)
 				g.submitDeferred(ctx)
 			}()
 		}
+		if len(bg) == 0 {
+			continue
+		}
+		st := g.nodeStatus()
 		now := time.Now()
 		for _, e := range bg {
 			// Outside its window the engine stays down: started, it would
