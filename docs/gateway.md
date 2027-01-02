@@ -467,6 +467,10 @@ A client that works on gpu1 sets its base URL to `http://127.0.0.1:9799/cards/gp
 `berth config check` still refuses two entries that serve one model on the same card, or where either names no
 card.
 
+For a cold start, an engine ranks as blocked if its `needs_mib` exceeds any card's total after
+`--reserve-mib`, or asks for a sized lease on an APU. A single size applies to every card. A list follows
+the engine's `gpu` order. Older daemons report only the total. The broker still checks the actual grant.
+
 A request without the prefix picks the card itself. An engine that is up and lists the model answers first.
 Otherwise the gateway takes the card that costs least to reach, in this order:
 
@@ -474,6 +478,10 @@ Otherwise the gateway takes the card that costs least to reach, in this order:
 2. a free card: no lease, waiter, stowaway or active claim, and not in a VM;
 3. a card whose holder drains the usual way;
 4. a card a VM, a pinned lease (a game, a hold) or a cordon keeps, where the request waits.
+
+A cold start on an APU also needs space in the driver's shared memory pool (GTT).
+When the node reports the pool full and no lease on that APU can release it, `berth fit`
+and the gateway prefer another available replica. Reserved VRAM and GTT are separate.
 
 Two cards of the same rank go to the entry that comes first in `berth.toml`.
 
@@ -483,6 +491,11 @@ Two cards of the same rank go to the entry that comes first in `berth.toml`.
 - A model no engine on that card serves answers `404` naming the card.
 - An engine berthd finds that has no entry in `berth.toml` belongs to no card here, so only the plain `/v1` URL
   reaches it.
+
+For a plain request, the gateway skips a cold start that would leave less than the RAM floor
+when another replica can start on a free or drainable card. It compares `needs_ram_mib` with
+available host RAM and checks again before starting. An unknown estimate or reading does
+not rule out a replica. A request naming a card stays on that card.
 
 ## Models on another machine
 
@@ -543,7 +556,17 @@ window     = "23:00-07:00"         # optional: hold the engine to these hours
 - **Free** means the card serves this machine (not in a VM, its probe answering), and no lease, waiter, stowaway or
   running claimed app is on it. A parked engine counts as holding it, so a background start never evicts what you
   parked in RAM.
-- Once the card has been free for `idle_after`, the gateway starts the first background engine in `berth.toml`.
+- Once the card has been free for `idle_after`, the gateway starts the first eligible background engine in
+  `berth.toml`. An engine whose `needs_mib` can never fit on one of its cards leaves the turn to the next
+  engine. Check `berth fit ENGINE --explain` for the card and its limit.
+- Idle time follows every card on every poll, even outside a start window or when another card starts first.
+- An engine the node already sees online leaves the idle time intact for the next engine.
+- While a failed start is in cooldown, the gateway tries the next eligible background engine.
+  The card keeps its idle time, and each engine still waits for its own `idle_after`.
+- When a cold start would leave less than the RAM floor, the gateway keeps the card's idle time
+  and tries the next background engine. It checks `needs_ram_mib` again on the next poll.
+- While an engine starts, other background engines that need any of its cards wait. Engines
+  on separate cards can start on later polls without waiting for the first engine to answer.
 - `window = "23:00-07:00"` holds the engine to set hours, so the gateway never starts it outside them and a window
   close drains one that is already running at its boundary. Read:
   [Run work when you're away or power is cheap](leasing.md#run-work-when-youre-away-or-power-is-cheap).

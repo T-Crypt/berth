@@ -886,6 +886,15 @@ func TestUnprotectedRunsAreListed(t *testing.T) {
 	}
 }
 
+func TestStatusCarriesTheCardReserve(t *testing.T) {
+	b := New(Config{Reserve: GiB}, &card{total: 8 * GiB}, procs.Map{})
+	b.Tick(context.Background())
+	g := b.Status().GPUs[0]
+	if g.Total != 8*GiB || g.Reserve != GiB {
+		t.Fatalf("total %d, reserve %d", g.Total, g.Reserve)
+	}
+}
+
 func TestOversizedRequestRefusedAtOnce(t *testing.T) {
 	b, _, _ := setup(t, procs.Map{})
 	start := time.Now()

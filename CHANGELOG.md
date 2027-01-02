@@ -27,6 +27,9 @@ has a matching GitHub release whose body comes from its section below.
 - A lease on several cards can start while an earlier request waits for its hours, or an
   aged batch request waits for space that no drain can free.
 - After a missed metrics read, Berth no longer counts an engine's entire token history as new work.
+- The gateway and `berth fit` check each card's capacity, reserve and host headroom before a
+  cold start. Background starts respect idle time, pending work and overlapping cards and
+  skip engines that cannot start.
 - Berth no longer counts a model's earlier tokens again when a successful metrics response omits some counters.
 - Router throughput no longer jumps when a model begins reporting counters or returns after a missed poll.
 - The gateway test for queue position no longer races the lease timeout.
