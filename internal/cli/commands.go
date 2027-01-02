@@ -284,7 +284,7 @@ The command only ever reads the store, and prints where the dump went.`,
 	},
 	{
 		Name:    "gateway",
-		Summary: "one OpenAI-compatible port for every engine (preview)",
+		Summary: "one OpenAI-compatible port for every engine",
 		Args:    "[flags]",
 		Help: `Serve one OpenAI-compatible port in front of the node's engines: a request
 naming a model an engine serves goes there, and an engine that is down starts

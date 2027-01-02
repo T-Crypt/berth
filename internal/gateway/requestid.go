@@ -6,6 +6,7 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -63,6 +64,7 @@ func (g *Gateway) logFor(ctx context.Context) *slog.Logger {
 func (g *Gateway) proxyTo(u *url.URL, w http.ResponseWriter, r *http.Request) *httputil.ReverseProxy {
 	id := requestID(r.Context())
 	log := g.logFor(r.Context())
+	anthropic := anthropicPath(r.URL.Path)
 	p := httputil.NewSingleHostReverseProxy(u)
 	p.FlushInterval = -1 // stream tokens as the engine sends them
 	p.ErrorLog = slog.NewLogLogger(log.Handler(), slog.LevelWarn)
@@ -74,7 +76,7 @@ func (g *Gateway) proxyTo(u *url.URL, w http.ResponseWriter, r *http.Request) *h
 	p.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		log.Warn("gateway proxy failed", "upstream", u.Host, "err", err)
 		w.Header().Set(requestIDHeader, id)
-		w.WriteHeader(http.StatusBadGateway)
+		apiErrorFor(w, http.StatusBadGateway, "engine_unreachable", fmt.Sprintf("the engine at %s did not answer: %v", u.Host, err), anthropic)
 	}
 	return p
 }

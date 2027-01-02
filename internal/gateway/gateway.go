@@ -272,14 +272,15 @@ func (g *Gateway) Handler() http.Handler {
 // OpenAI clients send no Origin; browsers always do on a cross-site POST.
 func (g *Gateway) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		anthropic := anthropicPath(r.URL.Path)
 		switch {
 		case !loopbackHost(r.Host) && !g.allowedHost(r.Host):
-			apiError(w, http.StatusForbidden, "call the gateway at 127.0.0.1 or localhost")
+			apiErrorFor(w, http.StatusForbidden, "", "call the gateway at 127.0.0.1 or localhost", anthropic)
 		case r.Header.Get("Origin") != "":
-			apiError(w, http.StatusForbidden, "the gateway does not answer browser pages")
+			apiErrorFor(w, http.StatusForbidden, "", "the gateway does not answer browser pages", anthropic)
 		case !apikey.Bearer(r.Header.Get("Authorization"), g.Key) && !apikey.XAPIKey(r.Header.Get("x-api-key"), g.Key):
 			w.Header().Set("WWW-Authenticate", `Bearer realm="berth"`)
-			apiError(w, http.StatusUnauthorized, "send the node's API key as a bearer token or in x-api-key (`berth key` prints it)")
+			apiErrorFor(w, http.StatusUnauthorized, "", "send the node's API key as a bearer token or in x-api-key (`berth key` prints it)", anthropic)
 		default:
 			next.ServeHTTP(w, r)
 		}
@@ -442,7 +443,7 @@ func (g *Gateway) onCard(h http.HandlerFunc) http.HandlerFunc {
 		key := r.PathValue("card")
 		st := g.nodeStatus()
 		if st == nil {
-			apiErrorCode(w, http.StatusServiceUnavailable, "no_berth", "berthd is not answering, so the gateway cannot tell which card "+key+" is")
+			apiErrorFor(w, http.StatusServiceUnavailable, "no_berth", "berthd is not answering, so the gateway cannot tell which card "+key+" is", anthropicPath(r.URL.Path))
 			return
 		}
 		cards := node.CardsOf(st, key)
@@ -453,7 +454,7 @@ func (g *Gateway) onCard(h http.HandlerFunc) http.HandlerFunc {
 					names = append(names, c.Card)
 				}
 			}
-			apiError(w, http.StatusNotFound, fmt.Sprintf("no card %s on this node (cards: %s)", key, strings.Join(names, ", ")))
+			apiErrorFor(w, http.StatusNotFound, "", fmt.Sprintf("no card %s on this node (cards: %s)", key, strings.Join(names, ", ")), anthropicPath(r.URL.Path))
 			return
 		}
 		r.SetPathValue("card", cards[0])
@@ -599,6 +600,12 @@ func anthropicErrorType(status int, code string) string {
 	switch {
 	case code == "no_berth" || code == "not_ready" || code == "outranked":
 		return "overloaded_error"
+	case status == http.StatusUnauthorized:
+		return "authentication_error"
+	case status == http.StatusForbidden:
+		return "permission_error"
+	case status == http.StatusTooManyRequests:
+		return "rate_limit_error"
 	case status == http.StatusNotFound:
 		return "not_found_error"
 	case status == http.StatusRequestEntityTooLarge:
@@ -629,13 +636,21 @@ func anthropicError(w http.ResponseWriter, status int, code, msg string) {
 		w.Header().Set("Retry-After", "30")
 	}
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(errorBody(status, code, msg, true))
+}
+
+// errorBody is the error object in the shape the route's client reads.
+func errorBody(status int, code, msg string, anthropic bool) map[string]any {
+	if !anthropic {
+		return berthError(code, msg)
+	}
+	return map[string]any{
 		"type": "error",
 		"error": map[string]any{
 			"type":    anthropicErrorType(status, code),
 			"message": anthropicMessage(code, msg),
 		},
-	})
+	}
 }
 
 // apiErrorFor writes the error in the shape the route's client reads: the
@@ -778,7 +793,7 @@ func readLimitedBody(w http.ResponseWriter, r *http.Request, limit int64, anthro
 // tokenizer, and the request is refused only when that count is over the
 // window. A window of 0 means the engine reported none and the request
 // passes. It answers the request itself and returns false when it refuses.
-func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target, model string, body []byte, engines []proto.Engine) bool {
+func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target, model string, body []byte, engines []proto.Engine, anthropic bool) bool {
 	if !t.live {
 		return true
 	}
@@ -804,7 +819,7 @@ func (g *Gateway) preflight(ctx context.Context, w http.ResponseWriter, t target
 	if alt := g.contextAlternative(ctx, t, model, window, engines); alt != "" {
 		msg += "; " + alt
 	}
-	apiErrorCode(w, http.StatusBadRequest, "context_exceeded", msg)
+	apiErrorFor(w, http.StatusBadRequest, "context_exceeded", msg, anthropic)
 	return false
 }
 
@@ -992,7 +1007,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 		req.Model = entry.Aliases[req.Model]
 		body = rewriteModel(body, req.Model)
 	}
-	if !g.preflight(r.Context(), w, t, req.Model, body, g.live()) {
+	if !g.preflight(r.Context(), w, t, req.Model, body, g.live(), anthropic) {
 		return
 	}
 	preamble := false
@@ -1038,7 +1053,12 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request) {
 	r.ContentLength = int64(len(body))
 	r.Host = u.Host
 	if preamble {
-		p.ServeHTTP(bodyOnly{w}, r) // the SSE preamble owns the headers
+		// The preamble promised plain SSE. Without the client's own
+		// Accept-Encoding, the transport undoes any compression.
+		r.Header.Del("Accept-Encoding")
+		b := &bodyOnly{ResponseWriter: w} // the SSE preamble owns the headers
+		p.ServeHTTP(b, r)
+		b.finish(anthropic)
 		return
 	}
 	p.ServeHTTP(w, r)
@@ -1070,31 +1090,77 @@ func (g *Gateway) sseFailure(ctx context.Context, w http.ResponseWriter, engine,
 		code = se.code
 	}
 	g.logFor(ctx).Warn("gateway start failed", "engine", engine, "request", what, "code", code, "err", err)
+	b, _ := json.Marshal(errorBody(http.StatusServiceUnavailable, code, err.Error(), anthropic))
+	sseError(w, b, anthropic)
+}
+
+// sseError ends a stream with body, an error object on one line.
+func sseError(w http.ResponseWriter, body []byte, anthropic bool) {
 	if anthropic {
-		b, _ := json.Marshal(map[string]any{
-			"type": "error",
-			"error": map[string]any{
-				"type":    anthropicErrorType(http.StatusServiceUnavailable, code),
-				"message": anthropicMessage(code, err.Error()),
-			},
-		})
-		fmt.Fprintf(w, "event: error\ndata: %s\n\n", b)
-		_ = http.NewResponseController(w).Flush()
-		return
+		fmt.Fprintf(w, "event: error\ndata: %s\n\n", body)
+	} else {
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", body)
 	}
-	b, _ := json.Marshal(berthError(code, err.Error()))
-	fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
 	_ = http.NewResponseController(w).Flush()
 }
 
 // bodyOnly is a ResponseWriter whose headers are already on the wire: the
 // SSE preamble went out while the engine loaded. The engine's body streams
-// through and header changes are dropped.
-type bodyOnly struct{ http.ResponseWriter }
+// through and header changes are dropped. The client can no longer see an
+// error status, so the body of one is held back for finish.
+type bodyOnly struct {
+	http.ResponseWriter
+	status int // the error status, 0 while there is none
+	held   []byte
+}
 
-func (bodyOnly) WriteHeader(int)               {}
-func (b bodyOnly) Flush()                      { _ = http.NewResponseController(b.ResponseWriter).Flush() }
-func (b bodyOnly) Unwrap() http.ResponseWriter { return b.ResponseWriter }
+// maxHeldError bounds the error body bodyOnly keeps.
+const maxHeldError = 64 << 10
+
+func (b *bodyOnly) WriteHeader(status int) {
+	if status >= http.StatusBadRequest {
+		b.status = status
+	}
+}
+
+func (b *bodyOnly) Write(p []byte) (int, error) {
+	if b.status == 0 {
+		return b.ResponseWriter.Write(p)
+	}
+	b.held = append(b.held, p[:min(len(p), maxHeldError-len(b.held))]...)
+	return len(p), nil
+}
+
+func (b *bodyOnly) Flush() {
+	if b.status == 0 {
+		_ = http.NewResponseController(b.ResponseWriter).Flush()
+	}
+}
+
+// finish sends a held error as the stream's last event. An error object in
+// the route's shape goes out as the engine wrote it; anything else is quoted
+// in one of the gateway's.
+func (b *bodyOnly) finish(anthropic bool) {
+	if b.status == 0 {
+		return
+	}
+	var e struct {
+		Type  string         `json:"type"`
+		Error map[string]any `json:"error"`
+	}
+	var line bytes.Buffer
+	if json.Unmarshal(b.held, &e) == nil && e.Error != nil && (!anthropic || e.Type == "error") &&
+		json.Compact(&line, b.held) == nil {
+		sseError(b.ResponseWriter, line.Bytes(), anthropic)
+		return
+	}
+	msg := fmt.Sprintf("the engine answered %d", b.status)
+	if text := strings.TrimSpace(string(b.held)); text != "" {
+		msg += ": " + text
+	}
+	body, _ := json.Marshal(errorBody(b.status, "engine_error", msg, anthropic))
+	sseError(b.ResponseWriter, body, anthropic)
+}
 
 // wait blocks until the engine for the model named in the query answers,
 // for harnesses that pre-warm before their first real request. A failed
