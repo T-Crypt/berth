@@ -13,6 +13,7 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- Removing a ComfyUI history entry no longer ends an idle session when the next visible job finished before the run started.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.
 - `berth run` now keeps a background engine at batch priority when neither the file nor `--priority` sets it.
 - A streamed request that started its engine now gets an error event when the engine then refuses
