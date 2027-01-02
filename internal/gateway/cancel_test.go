@@ -207,7 +207,7 @@ func TestWaitForWakeEnds(t *testing.T) {
 	g := &Gateway{Socket: sock, Ready: 300 * time.Millisecond, Log: slogDiscard()}
 	ended := func(ctx context.Context) error {
 		ch := make(chan error, 1)
-		go func() { ch <- g.waitForWake(ctx, "e", 0) }()
+		go func() { ch <- g.waitForWake(ctx, "e", 0, 0) }()
 		select {
 		case err := <-ch:
 			return err

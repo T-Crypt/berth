@@ -181,3 +181,57 @@ func TestSwitchReachesAStartThatLostAJuggle(t *testing.T) {
 		return len(st.Leases) == 1 && st.Leases[0].Engine == "strata" && st.Leases[0].State == "active"
 	})
 }
+
+// The gateway knows about a start before its run reaches the queue. A
+// person's switch in that gap must still win the start's first juggle.
+func TestSwitchBeforeTheStartQueues(t *testing.T) {
+	sock, b := daemonWith(t, broker.Config{Order: []string{"llama-swap", "strata"}, JuggleWindow: time.Minute})
+	holder, err := b.Acquire(t.Context(), broker.Request{Engine: "llama-swap", Priority: broker.Foreground}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+
+	probes := make(chan struct{}, 2)
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case probes <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer engine.Close()
+	e := &config.Engine{Name: "strata", Type: "llamacpp", URL: engine.URL}
+	s := &started{exited: make(chan struct{}), pos: &position{}}
+	g := &Gateway{Socket: sock, Ready: 5 * time.Second, running: map[string]*started{e.Name: s}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = g.ensure(ctx, e, true)
+	}()
+	defer func() { cancel(); <-done }()
+	// One probe before joining, then one after the switch found no waiter.
+	for range 2 {
+		select {
+		case <-probes:
+		case <-done:
+			t.Fatal("switch ended before the run queued")
+		}
+	}
+
+	acquired := make(chan struct{})
+	go func() {
+		defer close(acquired)
+		l, err := b.Acquire(ctx, broker.Request{Engine: e.Name, Priority: broker.Foreground}, nil)
+		if err == nil {
+			l.Release()
+		}
+	}()
+	defer func() { cancel(); <-acquired }()
+	select {
+	case <-holder.Drains():
+	case <-time.After(2 * time.Second):
+		t.Fatalf("the switch arrived before the queue and never reached the waiting run: %+v", b.Status().Waiting)
+	}
+}
