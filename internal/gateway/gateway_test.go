@@ -1177,3 +1177,45 @@ func TestModelAlias(t *testing.T) {
 		t.Error("alias escaped card selection")
 	}
 }
+
+// A second card can list the first card's native model without serving
+// the name the client asked for. Suggest the card that serves that name.
+func TestContextHintFollowsTheClientAlias(t *testing.T) {
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models", "/copy/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"a"}]}`)
+		case "/large/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"b"}]}`)
+		case "/tokenize":
+			_ = json.NewEncoder(w).Encode(map[string][]int{"tokens": make([]int, 100)})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer router.Close()
+	engines := []proto.Engine{
+		{Name: "small", URL: router.URL, Up: true, Window: 64},
+		{Name: "copy", URL: router.URL + "/copy", Up: true, Window: 256},
+		{Name: "large", URL: router.URL + "/large", Up: true, Window: 64, Models: []proto.Model{{Name: "b", Window: 192}}},
+	}
+	sock := statusDaemon(t, proto.Status{Engines: engines})
+	g := &Gateway{Socket: sock, Key: testKey, Engines: []config.Engine{
+		{Name: "small", URL: engines[0].URL, GPU: "gpu0", Serves: []string{"a"}, Aliases: map[string]string{"assistant": "a"}},
+		{Name: "copy", URL: engines[1].URL, GPU: "gpu1", Serves: []string{"a"}},
+		{Name: "large", URL: engines[2].URL, GPU: "gpu2", Serves: []string{"b"}, Aliases: map[string]string{"assistant": "b"}},
+	}}
+	gw := httptest.NewServer(g.Handler())
+	defer gw.Close()
+	body := fmt.Sprintf(`{"model":"assistant","messages":[{"role":"user","content":%q}]}`, strings.Repeat("x", 400))
+	resp := call(t, "POST", gw.URL+"/v1/chat/completions", body)
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	msg := string(out)
+	if resp.StatusCode != 400 || !strings.Contains(msg, "context_exceeded") {
+		t.Fatalf("expected context refusal: %d %s", resp.StatusCode, msg)
+	}
+	if !strings.Contains(msg, "large") || !strings.Contains(msg, "192-token") || strings.Contains(msg, "copy") {
+		t.Errorf("wrong engine suggested for assistant: %s", msg)
+	}
+}

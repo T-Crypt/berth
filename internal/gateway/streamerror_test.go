@@ -103,7 +103,7 @@ func TestRefusalsOnAnthropicRoutes(t *testing.T) {
 	rec := httptest.NewRecorder()
 	g := &Gateway{Engines: []config.Engine{}}
 	body := []byte(`{"model":"m","messages":[{"role":"user","content":"longer than the window"}]}`)
-	if g.preflight(t.Context(), rec, target{url: srv.URL, live: true}, "m", body,
+	if g.preflight(t.Context(), rec, target{url: srv.URL, live: true}, "m", "m", body,
 		[]proto.Engine{{Name: "small", URL: srv.URL, Up: true, Window: 4}}, true) {
 		t.Fatal("a prompt over the window passed")
 	}

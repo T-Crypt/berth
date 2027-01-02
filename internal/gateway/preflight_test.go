@@ -50,7 +50,7 @@ func tokenServer(t *testing.T, tokens, status int, hit *atomic.Bool) *httptest.S
 // preflightRun calls preflight the way forward does, on a live target at url.
 func preflightRun(g *Gateway, body []byte, engines []proto.Engine, url string) (*httptest.ResponseRecorder, bool) {
 	rec := httptest.NewRecorder()
-	ok := g.preflight(context.Background(), rec, target{url: url, live: true}, "m", body, engines, false)
+	ok := g.preflight(context.Background(), rec, target{url: url, live: true}, "m", "m", body, engines, false)
 	return rec, ok
 }
 
@@ -72,6 +72,33 @@ func TestPreflightRefusesOverWindow(t *testing.T) {
 	for _, want := range []string{"context_exceeded", "100 tokens", "64 tokens", "big"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("message %q does not name %q", got, want)
+		}
+	}
+}
+
+// A larger window than the one that refused the prompt may still be
+// smaller than the prompt itself.
+func TestPreflightSuggestsAnEngineWithRoomForThePrompt(t *testing.T) {
+	small := tokenServer(t, 100, http.StatusOK, nil)
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"m"}]}`)
+	}))
+	defer list.Close()
+	medium := list.URL + "/medium"
+	g := &Gateway{Engines: []config.Engine{{Name: "medium", URL: medium, Serves: []string{"m"}}}}
+	engines := []proto.Engine{
+		{Name: "small", URL: small.URL, Up: true, Window: 64},
+		{Name: "medium", URL: medium, Up: true, Window: 80},
+		{Name: "large", URL: list.URL + "/large", Up: true, Window: 100},
+	}
+	for _, n := range []int{3, 2} {
+		rec, ok := preflightRun(g, chatBody(400), engines[:n], small.URL)
+		msg := rec.Body.String()
+		if ok || rec.Code != http.StatusBadRequest || !strings.Contains(msg, "context_exceeded") {
+			t.Fatalf("expected a context refusal: %s", msg)
+		}
+		if strings.Contains(msg, "medium") || strings.Contains(msg, "large") != (n == 3) {
+			t.Errorf("wrong suggestion with %d engines: %s", n, msg)
 		}
 	}
 }

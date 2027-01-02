@@ -126,7 +126,7 @@ func runFit(c *Context) int {
 }
 
 // listedBy is a model no berth.toml engine names or serves, the way the
-// gateway resolves it: an engine that is up, not parked, and lists it on its
+// gateway resolves it: a live engine still serving the card lists it on
 // /v1/models. llama-swap lists every model it can load and starts the model
 // under the model's own lease, on the lister's card.
 func listedBy(ctx context.Context, st *proto.Status, cfg config.Config, name string) []*config.Engine {
@@ -135,7 +135,10 @@ func listedBy(ctx context.Context, st *proto.Status, cfg config.Config, name str
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
 	for _, e := range st.Engines {
-		if !e.Up || fit.Parked(st, e.Name) || !slices.Contains(gateway.ListModels(ctx, client, e.URL), name) {
+		if !e.Up || fit.Parked(st, e.Name) || fit.Leaving(st, e.Name) {
+			continue
+		}
+		if !slices.Contains(gateway.ListModels(ctx, client, e.URL), name) {
 			continue
 		}
 		m := &config.Engine{Name: name}
@@ -148,8 +151,8 @@ func listedBy(ctx context.Context, st *proto.Status, cfg config.Config, name str
 }
 
 // fitCandidates is the engines a name means: the [[engine]] of that name, else
-// every engine whose serves lists it, in berth.toml order, which is what the
-// gateway ranks for a request naming that model.
+// every engine serving the name directly or through an alias, in the same
+// berth.toml order the gateway uses for a request naming that model.
 func fitCandidates(cfg config.Config, name string) []*config.Engine {
 	for i := range cfg.Engine {
 		if cfg.Engine[i].Name == name {
@@ -158,8 +161,8 @@ func fitCandidates(cfg config.Config, name string) []*config.Engine {
 	}
 	var out []*config.Engine
 	for i := range cfg.Engine {
-		if slices.Contains(cfg.Engine[i].Serves, name) {
-			out = append(out, &cfg.Engine[i])
+		if e := &cfg.Engine[i]; slices.Contains(e.Serves, name) || e.Aliases[name] != "" {
+			out = append(out, e)
 		}
 	}
 	return out
