@@ -608,6 +608,9 @@ on_busy  = "queue"
 When several ComfyUI engines are configured, the gateway checks the `on_busy` setting and card of the
 engine selected for the prompt. A hold on another engine's card does not queue this workflow.
 
+A [training run](leasing.md#training-runs) locks each card it requests as soon as it queues. A workflow on one of
+those cards also waits when the training is still waiting for another card.
+
 Once the card is free, the gateway starts ComfyUI and submits the queued jobs in the order they came.
 Each engine has its own `--ready` timeout for a pass over the queue. If one times out, its remaining jobs
 stay queued and the gateway continues with the other engines.

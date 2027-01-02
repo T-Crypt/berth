@@ -165,7 +165,7 @@ func CardFree(st *proto.Status) bool {
 
 // OutOfReach says why nothing can start on the card now, "" when something
 // can: the card is in a VM, cordoned, or a pinned lease (a game, a hold, a
-// training) has it.
+// training) has it. A training locks the card even while it waits.
 func OutOfReach(st *proto.Status) string {
 	if st == nil {
 		return ""
@@ -179,6 +179,11 @@ func OutOfReach(st *proto.Status) string {
 	for _, l := range st.Leases {
 		if l.Pinned {
 			return fmt.Sprintf("%s holds the card", l.Holder())
+		}
+	}
+	for _, l := range st.Waiting {
+		if l.Training {
+			return fmt.Sprintf("%s locks the card for training", l.Holder())
 		}
 	}
 	return ""

@@ -13,6 +13,10 @@ has a matching GitHub release whose body comes from its section below.
 
 ### Fixed
 
+- A multi-card request gets an immediate refusal if a training locks one of its cards
+  while the request joins the queues.
+- `berth fit` and the ComfyUI queue now recognize a training lock while the training waits for its cards.
+- Waiting for a training run to re-attach no longer counts down past zero or fills the event log with repeated waits.
 - Berth counts all of a ComfyUI server's workers before asking it to unload, up to the memory the card reports in use.
 - Removing a ComfyUI history entry no longer ends an idle session when the next visible job finished before the run started.
 - The gateway no longer refuses a prompt for one llama-swap model based on another model's context window.

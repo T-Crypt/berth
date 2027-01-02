@@ -1346,6 +1346,11 @@ func (b *Broker) schedule(now time.Time) {
 		// last one hold; granting now could put a second engine on a card
 		// that is already full. The Tick after the window lifts this.
 		if n := b.reattaching(now); n > 0 {
+			// A training outlasts the ordinary re-attach window.
+			if engine := b.trainingToReattach(now); engine != "" {
+				b.notifyWait(b.queue, fmt.Sprintf("waiting for training %s to re-attach after berthd restarted", engine))
+				return
+			}
 			b.notifyWait(b.queue, fmt.Sprintf("berthd restarted; waiting up to %s for %d running engine(s) to re-attach",
 				(b.cfg.ReattachWindow-now.Sub(b.started)).Round(time.Second), n))
 			return
@@ -2362,6 +2367,11 @@ func (b *Broker) lockedBy(now time.Time) string {
 	if t := b.training(); t != nil {
 		return t.engine
 	}
+	return b.trainingToReattach(now)
+}
+
+// trainingToReattach names a training still due back from the last daemon.
+func (b *Broker) trainingToReattach(now time.Time) string {
 	for _, r := range b.runs {
 		if r.Training && b.dueToReattach(r, now) {
 			return r.Engine

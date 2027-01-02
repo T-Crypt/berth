@@ -179,3 +179,28 @@ func TestOutOfReach(t *testing.T) {
 		}
 	}
 }
+
+// A two-card training waiting for gpu0 already locks gpu1. A queued
+// hold at the same priority does not.
+func TestWaitingTrainingLocksItsOtherCard(t *testing.T) {
+	st := &proto.Status{
+		GPUs:   []proto.GPU{{Card: "gpu0", Scheduled: true}, {Card: "gpu1", Scheduled: true}},
+		Leases: []proto.Lease{{Card: "gpu0", Engine: "game", State: "active", Pinned: true}},
+		Waiting: []proto.Lease{
+			{ID: "tune-2", Card: "gpu0", Engine: "tune", State: "waiting", Priority: "hold", Pinned: true, Training: true},
+			{ID: "tune-2", Card: "gpu1", Engine: "tune", State: "waiting", Priority: "hold", Pinned: true, Training: true},
+		},
+	}
+	es := engines("comfyui")
+	es[0].GPU = "gpu1"
+	blocked := contract.Duration{Source: contract.Unknown, Why: "the card is out of reach"}
+	check(t, Rank(st, es, nil), []got{
+		{"comfyui", Blocked, "tune locks the card for training", swapcost.Cold, blocked},
+	})
+	for i := range st.Waiting {
+		st.Waiting[i].Training = false
+	}
+	if plan := Rank(st, es, nil)[0]; plan.Path == Blocked {
+		t.Errorf("ordinary queued hold blocks the card: %s", plan.Why)
+	}
+}
