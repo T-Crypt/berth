@@ -21,6 +21,8 @@ has a matching GitHub release whose body comes from its section below.
   `engine_unreachable` and the reason. Before, the body was empty. (#382)
 - A wrong key, a refused host or origin, an unknown card, a peer that does not answer and a prompt
   over the context window now reach an Anthropic client in the Anthropic error shape. (#382)
+- A lease on several cards can start while an earlier request waits for its hours, or an
+  aged batch request waits for space that no drain can free.
 - The gateway test for queue position no longer races the lease timeout.
 
 ## [v0.8.1] - 2026-12-27
